@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createServer } from 'vite';
+import { chromium } from '@playwright/test';
+import { startServer } from '../server/index.js';
+const dir = await mkdtemp(join(tmpdir(), 'ai-learn-dev-'));
+const runtime = startServer({ dbPath: join(dir, 'dev.db'), env: {} });
+const origin = 'http://127.0.0.1:5180';
+let browser;
+let vite;
+try {
+  await once(runtime.server, 'listening');
+  assert.equal(runtime.server.address().port, 3020);
+  vite = await createServer();
+  await vite.listen();
+  assert.equal(vite.httpServer.address().port, 5180);
+  const html = await fetch(origin); assert.equal(html.status, 200);
+  const health = await fetch(origin + '/api/health'); assert.equal(health.status, 200); assert.equal((await health.json()).configured, false);
+  const registration = await fetch(origin + '/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: JSON.stringify({ username: 'dev-check', password: 'dev-test-password', teamCode: 'dev-test-team-2026' }) });
+  assert.equal(registration.status, 200);
+  const cookie = registration.headers.get('set-cookie').split(';')[0];
+  assert.match(cookie, /^ai_learn_optimized_session=/);
+  const me = await fetch(origin + '/api/me', { headers: { cookie } }); assert.equal((await me.json()).user.username, 'dev-check');
+  browser = await chromium.launch({ channel: 'msedge', headless: true });
+  const page = await browser.newPage(); await page.goto(origin);
+  await page.getByRole('heading', { name: '进入学习工坊', exact: true }).waitFor();
+  await page.waitForLoadState('networkidle');
+  await vite.environments.client.depsOptimizer?.scanProcessing;
+  console.log('Vite 5180 -> Express 3020 development proxy, same-origin registration, and isolated session cookie passed.');
+} finally { await browser?.close(); await vite?.close(); await runtime.close(); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }

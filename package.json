@@ -1,0 +1,32 @@
+{
+  "name": "ai-learn",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.21 <25"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.js",
+    "start": "node --env-file-if-exists=.env server/index.js",
+    "test": "node --test tests/*.test.js",
+    "build": "vite build",
+    "test:ui": "node scripts/ui-check.js",
+    "test:ui:stage10": "node scripts/ui-stage10.js",
+    "test:ui:stage2": "node scripts/ui-stage2.js",
+    "test:ui:history": "node scripts/ui-history-delete.js",
+    "test:ui:session": "node scripts/ui-session.js",
+    "test:dev": "node scripts/dev-check.js"
+  },
+  "dependencies": {
+    "express": "5.3.0",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "react-native": "0.83.2",
+    "react-native-web": "0.21.2"
+  },
+  "devDependencies": {
+    "vite": "6.4.3",
+    "@playwright/test": "1.56.1"
+  }
+}
