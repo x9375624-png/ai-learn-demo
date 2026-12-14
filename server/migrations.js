@@ -117,6 +117,52 @@ const migrations = [
       );
     `);
   },
+  (db) => {
+    const checks = {
+      generation_jobs: "SELECT count(*) FROM generation_jobs g LEFT JOIN course_versions v ON v.id=g.version_id AND v.topic_id=g.topic_id WHERE v.id IS NULL",
+      assessments: "SELECT count(*) FROM assessments a LEFT JOIN course_versions v ON v.id=a.version_id AND v.topic_id=a.topic_id WHERE v.id IS NULL",
+      current_jobs: "SELECT count(*) FROM assessments a LEFT JOIN assessment_jobs j ON j.id=a.current_job_id AND j.assessment_id=a.id WHERE a.current_job_id IS NOT NULL AND j.id IS NULL",
+    };
+    const counts = Object.entries(checks).map(([name, sql]) => [name, db.prepare(sql).get()["count(*)"]]);
+    if (counts.some(([, n]) => n)) {
+      throw new Error("Ownership mismatch: " + counts.map(pair => pair.join("=")).join(", "));
+    }
+
+    function guard(table, operation, condition, error) {
+      const event = operation.split(" ")[0];
+      db.exec(`
+        CREATE TRIGGER ${table}_${event}_${error} BEFORE ${operation} ON ${table}
+        WHEN ${condition}
+        BEGIN SELECT RAISE(ABORT, '${error}'); END;
+      `);
+    }
+    const versionMissing = "NOT EXISTS (SELECT 1 FROM course_versions WHERE id=NEW.version_id AND topic_id=NEW.topic_id)";
+    guard("generation_jobs", "INSERT", versionMissing, "topic_version_mismatch");
+    guard("generation_jobs", "UPDATE OF version_id, topic_id", versionMissing, "topic_version_mismatch");
+    // Version 1 already makes assessment snapshots immutable.
+    guard("assessments", "INSERT", versionMissing, "topic_version_mismatch");
+    for (const operation of ["INSERT", "UPDATE OF current_job_id, id"]) {
+      guard("assessments", operation, `NEW.current_job_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM assessment_jobs WHERE id=NEW.current_job_id AND assessment_id=NEW.id
+      )`, "assessment_job_mismatch");
+    }
+    db.exec("CREATE INDEX assessments_current_job ON assessments(current_job_id) WHERE current_job_id IS NOT NULL");
+    // INSERT also covers replacement of a parent with the same ID.
+    for (const operation of ["INSERT", "UPDATE OF topic_id"]) {
+      guard("course_versions", operation, `
+        EXISTS (SELECT 1 FROM generation_jobs WHERE version_id=NEW.id AND topic_id<>NEW.topic_id)
+        OR EXISTS (SELECT 1 FROM assessments WHERE version_id=NEW.id AND topic_id<>NEW.topic_id)
+      `, "topic_version_mismatch");
+    }
+    guard("assessment_jobs", "INSERT",
+      "EXISTS (SELECT 1 FROM assessments WHERE current_job_id=NEW.id AND id<>NEW.assessment_id)",
+      "assessment_job_mismatch");
+    guard("assessment_jobs", "UPDATE OF id, assessment_id",
+      "EXISTS (SELECT 1 FROM assessments WHERE current_job_id=OLD.id AND (NEW.id IS NOT OLD.id OR id<>NEW.assessment_id))",
+      "assessment_job_mismatch");
+    guard("assessment_jobs", "DELETE",
+      "EXISTS (SELECT 1 FROM assessments WHERE current_job_id=OLD.id)", "assessment_job_mismatch");
+  },
 ];
 
 export function migrateStore({ db, transaction }) {

@@ -24,6 +24,7 @@ export function openStore(dbPath) {
     db.exec(`
       PRAGMA busy_timeout = 5000;
       PRAGMA foreign_keys = ON;
+      PRAGMA recursive_triggers = ON; -- Guard implicit deletes during REPLACE.
     `);
     migrateStore(store);
     db.exec("PRAGMA journal_mode = WAL");

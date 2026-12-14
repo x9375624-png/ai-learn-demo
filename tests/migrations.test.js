@@ -19,7 +19,7 @@ test("a new database has the entire versioned schema and reopens at the same ver
   for (let attempt = 0; attempt < 2; attempt++) {
     const { db } = openStore(path);
     try {
-      assert.equal(db.prepare("PRAGMA user_version").get().user_version, 2);
+      assert.equal(db.prepare("PRAGMA user_version").get().user_version, 3);
       assert.equal(db.prepare("SELECT count(*) AS n FROM course_versions").get().n, 0);
       assert.equal(db.prepare("SELECT count(*) AS n FROM assessment_reports").get().n, 0);
       assert.equal(db.prepare("SELECT count(*) AS n FROM assessment_mastery").get().n, 0);
@@ -74,7 +74,7 @@ test("concurrent first starts both open the migrated database", async (t) => {
     const results = workers.map(worker => once(worker, "message"));
     Atomics.store(gate, 0, 1);
     Atomics.notify(gate, 0);
-    assert.deepEqual(await Promise.all(results), [[2], [2]]);
+    assert.deepEqual(await Promise.all(results), [[3], [3]]);
   } finally {
     await Promise.all(workers.map(worker => worker.terminate()));
   }
@@ -95,4 +95,105 @@ test("an older application rejects a database with a newer schema", (t) => {
   } finally {
     reopened.close();
   }
+});
+
+test("a generation job cannot borrow another topic's version", (t) => {
+  const { db } = openStore(temporaryDatabase(t));
+  try {
+    db.exec(`
+      INSERT INTO teams(id,code_hash) VALUES ('team','hash');
+      INSERT INTO users(id,username,password_hash,team_id,role)
+        VALUES ('u','demo','fixture','team','member');
+      INSERT INTO topics(id,team_id,creator_id,client_request_id,title,audience,requirements,created_at)
+        VALUES ('a','team','u','r1','A','student','','2026-12-13'),
+               ('b','team','u','r2','B','student','','2026-12-13');
+      INSERT INTO course_versions(id,topic_id) VALUES ('v','a');
+    `);
+    assert.throws(() => db.exec(`
+      INSERT INTO generation_jobs(id,topic_id,version_id,created_at)
+        VALUES ('bad','b','v','2026-12-13')
+    `), /topic_version_mismatch/);
+  } finally { db.close(); }
+});
+
+function seed(db) {
+  db.exec(`
+    INSERT INTO teams(id,code_hash) VALUES ('t','hash');
+    INSERT INTO users VALUES ('u','demo','fixture','t','member');
+    INSERT INTO topics(id,team_id,creator_id,client_request_id,title,audience,requirements,created_at)
+      VALUES ('a','t','u','1','A','student','','today'), ('b','t','u','2','B','student','','today');
+    INSERT INTO course_versions(id,topic_id) VALUES ('v','a');
+    INSERT INTO assessments(id,owner_id,client_request_id,version_id,topic_id,topic_title,snapshot_json,created_at)
+      VALUES ('x','u','x','v','a','A','{}','today'), ('y','u','y','v','a','A','{}','today');
+    INSERT INTO assessment_jobs(id,assessment_id,kind,created_at) VALUES ('j','x','question','today');
+    UPDATE assessments SET current_job_id='j' WHERE id='x';
+  `);
+}
+
+const wrongTopic = "INSERT INTO assessments(id,owner_id,client_request_id,version_id,topic_id,topic_title,snapshot_json,created_at) VALUES ('z','u','z','v','b','B','{}','today')";
+const wrongJob = "UPDATE assessments SET current_job_id='j' WHERE id='y'";
+
+test("ownership holds across inserts, switches, replacements and parent edits", (t) => {
+  using db = openStore(temporaryDatabase(t)).db;
+  seed(db);
+  assert.throws(() => db.exec(wrongTopic), /topic_version_mismatch/);
+  assert.throws(() => db.exec("UPDATE course_versions SET topic_id='b'"), /topic_version_mismatch/);
+  db.exec("INSERT INTO generation_jobs(id,topic_id,version_id,created_at) VALUES ('g','a','v','today')");
+  assert.throws(() => db.exec("UPDATE generation_jobs SET topic_id='b'"), /topic_version_mismatch/);
+  for (const sql of [
+    wrongJob,
+    "UPDATE assessments SET current_job_id='missing' WHERE id='x'",
+    "UPDATE assessment_jobs SET assessment_id='y'",
+    "UPDATE assessment_jobs SET id='k'",
+    "DELETE FROM assessment_jobs",
+    "INSERT OR REPLACE INTO assessment_jobs(id,assessment_id,kind,created_at) VALUES ('k','x','question','today')",
+  ]) assert.throws(() => db.exec(sql), /assessment_job_mismatch/);
+  db.exec(`
+    UPDATE assessment_jobs SET status='completed';
+    INSERT INTO assessment_jobs(id,assessment_id,kind,created_at) VALUES ('k','x','report','today');
+    UPDATE assessments SET current_job_id='k' WHERE id='x';
+    DELETE FROM assessment_jobs WHERE id='j';
+  `);
+  assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+});
+
+function versionTwo(path) {
+  const { db } = openStore(path);
+  // Undo only v3 schema objects before inserting synthetic legacy rows.
+  for (const { name } of db.prepare("SELECT name FROM sqlite_schema WHERE type='trigger' AND name LIKE '%_mismatch'").all())
+    db.exec("DROP TRIGGER " + name);
+  db.exec("DROP INDEX assessments_current_job; PRAGMA user_version=2");
+  seed(db);
+  return db;
+}
+
+test("v2 upgrade preserves report references and deleted assessments", (t) => {
+  const path = temporaryDatabase(t);
+  const old = versionTwo(path);
+  old.exec(`
+    INSERT INTO assessment_turns VALUES ('answer','x',1,'learner','answer','binding','p',0);
+    INSERT INTO assessment_reports VALUES ('x','{"evidenceTurnIds":["answer"]}');
+    UPDATE assessments SET deleted_at='today' WHERE id='y';
+  `);
+  old.close();
+  using db = openStore(path).db;
+  assert.equal(db.prepare("PRAGMA user_version").get().user_version, 3);
+  assert.equal(db.prepare("SELECT content FROM assessment_reports r JOIN assessment_turns t ON t.assessment_id=r.assessment_id AND t.id=json_extract(report_json,'$.evidenceTurnIds[0]')").get().content, "binding");
+  assert.equal(db.prepare("SELECT deleted_at FROM assessments WHERE id='y'").get().deleted_at, "today");
+  assert.throws(() => db.exec(wrongJob), /assessment_job_mismatch/);
+  assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+});
+
+test("dirty v2 aborts with all three counts and leaves rows untouched", (t) => {
+  const path = temporaryDatabase(t);
+  const old = versionTwo(path);
+  old.exec(wrongTopic);
+  old.exec(wrongJob);
+  old.exec("INSERT INTO generation_jobs(id,topic_id,version_id,created_at) VALUES ('g','b','v','today')");
+  old.close();
+  assert.throws(() => openStore(path), /generation_jobs=1, assessments=1, current_jobs=1/);
+  using db = new DatabaseSync(path);
+  assert.equal(db.prepare("PRAGMA user_version").get().user_version, 2);
+  assert.equal(db.prepare("SELECT current_job_id FROM assessments WHERE id='y'").get().current_job_id, "j");
+  assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name LIKE '%_mismatch'").get().n, 0);
 });
