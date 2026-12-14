@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { ModelFormatError } from "../ai.js";
 import { levels, initialPoint, decideRound, finalizePoint, masteryStatistics } from "../../shared/mastery.js";
-import { modelText, modelTutorQuestion } from "./validation.js";
+import { modelText, modelTutorQuestion, reportText } from "./validation.js";
 
 const parse = (value) => JSON.parse(value);
 const Invalid = (label) => new ModelFormatError("模型输出格式无效：" + label + "，请重试。");
@@ -50,7 +50,7 @@ function indices(value, size, label) {
   return value;
 }
 
-function evaluate(raw, point, state, learner, priorEvents) {
+export function evaluate(raw, point, state, learner, priorEvents) {
   if (learner.kind === "unknown") {
     return { correctness: "incorrect", covered: [], missing: [], misconceptions: [], resolvedMisconceptions: [], rationale: "学习者选择了“我不知道”。" };
   }
@@ -66,13 +66,16 @@ function evaluate(raw, point, state, learner, priorEvents) {
     rationale: modelText(raw.rationale, "评估理由", 500), level: state.currentLevel };
 }
 
-function narrative(raw, statistics, turns, events) {
-  const learners = new Map(turns.filter((turn) => turn.role === "learner").map((turn) => [turn.id, turn]));
+export function narrative(raw, statistics, turns, events) {
+  const learners = new Map(turns
+    .filter((turn) => turn.role === "learner" && ["answer", "unknown"].includes(turn.kind))
+    .map((turn) => [turn.id, turn]));
   const byPoint = new Map(statistics.pointResults.map((point) => [point.pointId, point]));
   function references(ids, pointId, allowEmpty = false) {
     const point = byPoint.get(pointId);
     if (!point || !Array.isArray(ids) || (!allowEmpty && !ids.length) ||
-      new Set(ids).size !== ids.length || ids.some((id) => learners.get(id)?.pointId !== pointId))
+      new Set(ids).size !== ids.length || ids.some((id) =>
+        !point.evidenceTurnIds.includes(id) || learners.get(id)?.pointId !== pointId))
       throw Invalid("报告证据");
     return ids;
   }
@@ -80,17 +83,31 @@ function narrative(raw, statistics, turns, events) {
     if (!Array.isArray(value) || value.length < 1 || value.length > 24) throw Invalid(field);
     return value;
   }
-  const claims = entries(raw?.claims, "认知画像").map((item) => ({
-    title: modelText(item?.title, "画像标题", 80),
-    description: observation(item.description, 500),
-    pointId: item.pointId,
-    evidenceIds: references(item.evidenceIds, item.pointId),
-  }));
-  const suggestions = entries(raw?.suggestions, "复习建议").map((item) => ({
-    pointId: item?.pointId,
-    action: modelText(item?.action, "复习行动", 500),
-    evidenceIds: references(item.evidenceIds, item.pointId, byPoint.get(item.pointId)?.status === "not_tested"),
-  }));
+  function checkedText(value, field, max, pointId, ids, recommendation = false) {
+    const untested = byPoint.get(pointId).status === "not_tested";
+    const independent = ids.length && ids.every((id) => {
+      const turn = learners.get(id);
+      return turn.kind === "answer" && turn.hintLevel === 0;
+    });
+    const text = reportText(value, field, max, independent ? "independent" : "assisted", { recommendation });
+    if (untested && /不会|不能理解|不懂|不理解|未掌握|没掌握|已掌握|薄弱|答错|不及格/.test(text))
+      throw Invalid("未测知识点不能判断能力");
+    return text;
+  }
+  const claims = entries(raw?.claims, "认知画像").map((item) => {
+    const pointId = item?.pointId;
+    const evidenceIds = references(item?.evidenceIds, pointId);
+    return {
+      title: checkedText(item.title, "画像标题", 80, pointId, evidenceIds),
+      description: observation(checkedText(item.description, "画像观察", 500, pointId, evidenceIds)),
+      pointId, evidenceIds,
+    };
+  });
+  const suggestions = entries(raw?.suggestions, "复习建议").map((item) => {
+    const pointId = item?.pointId;
+    const evidenceIds = references(item?.evidenceIds, pointId, byPoint.get(pointId)?.status === "not_tested");
+    return { pointId, evidenceIds, action: checkedText(item.action, "复习行动", 500, pointId, evidenceIds, true) };
+  });
   const diagnoses = new Map();
   for (const event of events) {
     const target = byPoint.get(event.pointId);
@@ -113,8 +130,7 @@ function narrative(raw, statistics, turns, events) {
   return { claims, suggestions, diagnoses: [...diagnoses.values()] };
 }
 
-function observation(value, max) {
-  const text = modelText(value, "画像观察", max);
+function observation(text) {
   if (/(?:永久|长期|永远|牢固|稳定)(?:地)?(?:掌握|保持|记住)|永不忘记/.test(text))
     throw Invalid("画像超出本次观察范围");
   return text;

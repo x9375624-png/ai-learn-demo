@@ -65,7 +65,7 @@ export function modelEvaluation(raw, point, turns, action, hintLevel) {
   };
 }
 
-function reportText(value, field, max, judgment, { recommendation = false } = {}) {
+export function reportText(value, field, max, judgment, { recommendation = false } = {}) {
   const text = modelText(value, field, max);
   if (
     /(?:已经?|完全|牢固|稳定|长期|永久)(?:地)?(?:掌握|记住|保持)|(?:绝|永远|再也|一直|以后|将来|从此|今后|长期)[^。！？\n]{0,16}(?:不会忘记|不会遗忘|记得|记住|保持|掌握)|long[- ]term (?:mastery|retention)|never forget|remember forever/iu.test(

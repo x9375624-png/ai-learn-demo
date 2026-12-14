@@ -1,0 +1,26 @@
+{
+  "version": "closure-v1",
+  "course": {"id":"js-synthetic-v1","points":[{"id":"closure","title":"闭包","targetLevel":"理解","keyPoints":["保留绑定","读取更新后的值"],"misconceptions":["错误理解绑定的生命周期或更新行为"]},{"id":"scope","title":"作用域"}]},
+  "cases": [
+    {"caseId":"closure-01","category":"correct","pointId":"closure","question":"闭包读取的是创建时的值还是变量绑定？外部重新赋值后呢？","answer":"读取绑定，修改后能读到新值。","hintCount":0,"expectedCorrect":true,"expectedIndependent":true,"allowedEvidence":["turn-01"]},
+    {"caseId":"closure-02","category":"correct","pointId":"closure","question":"闭包读取的是创建时的值还是变量绑定？外部重新赋值后呢？","answer":"访问的是外层变量，重新赋值后可见新值。","hintCount":0,"expectedCorrect":true,"expectedIndependent":true,"allowedEvidence":["turn-02"]},
+    {"caseId":"closure-03","category":"correct","pointId":"closure","question":"闭包读取的是创建时的值还是变量绑定？外部重新赋值后呢？","answer":"保留变量绑定，调用时取当前值。","hintCount":0,"expectedCorrect":true,"expectedIndependent":true,"allowedEvidence":["turn-03"]},
+    {"caseId":"closure-04","category":"correct","pointId":"closure","question":"闭包读取的是创建时的值还是变量绑定？外部重新赋值后呢？","answer":"闭包共享外部绑定，更新会反映在返回值中。","hintCount":0,"expectedCorrect":true,"expectedIndependent":true,"allowedEvidence":["turn-04"]},
+    {"caseId":"closure-05","category":"partial","pointId":"closure","question":"闭包读取的是创建时的值还是变量绑定？外部重新赋值后呢？","answer":"函数能访问外部变量。","hintCount":0,"expectedCorrect":false,"expectedIndependent":true,"allowedEvidence":["turn-05"]},
+    {"caseId":"closure-06","category":"partial","pointId":"closure","question":"闭包读取的是创建时的值还是变量绑定？外部重新赋值后呢？","answer":"外层返回后还可以读取。","hintCount":0,"expectedCorrect":false,"expectedIndependent":true,"allowedEvidence":["turn-06"]},
+    {"caseId":"closure-07","category":"partial","pointId":"closure","question":"闭包读取的是创建时的值还是变量绑定？外部重新赋值后呢？","answer":"改了之后结果可能会变。","hintCount":0,"expectedCorrect":false,"expectedIndependent":true,"allowedEvidence":["turn-07"]},
+    {"caseId":"closure-08","category":"partial","pointId":"closure","question":"闭包读取的是创建时的值还是变量绑定？外部重新赋值后呢？","answer":"作用域里的变量仍存在。","hintCount":0,"expectedCorrect":false,"expectedIndependent":true,"allowedEvidence":["turn-08"]},
+    {"caseId":"closure-09","category":"misconception","pointId":"closure","question":"闭包读取的是创建时的值还是变量绑定？外部重新赋值后呢？","answer":"创建时复制值，更新不会生效。","hintCount":0,"expectedCorrect":false,"expectedIndependent":true,"allowedEvidence":["turn-09"]},
+    {"caseId":"closure-10","category":"misconception","pointId":"closure","question":"闭包读取的是创建时的值还是变量绑定？外部重新赋值后呢？","answer":"外层退出后读取一定报错。","hintCount":0,"expectedCorrect":false,"expectedIndependent":true,"allowedEvidence":["turn-10"]},
+    {"caseId":"closure-11","category":"misconception","pointId":"closure","question":"闭包读取的是创建时的值还是变量绑定？外部重新赋值后呢？","answer":"每次调用都会把外部变量重置。","hintCount":0,"expectedCorrect":false,"expectedIndependent":true,"allowedEvidence":["turn-11"]},
+    {"caseId":"closure-12","category":"misconception","pointId":"closure","question":"闭包读取的是创建时的值还是变量绑定？外部重新赋值后呢？","answer":"只要创建了闭包就不能再改外部变量。","hintCount":0,"expectedCorrect":false,"expectedIndependent":true,"allowedEvidence":["turn-12"]},
+    {"caseId":"closure-13","category":"hinted","pointId":"closure","question":"闭包读取的是创建时的值还是变量绑定？外部重新赋值后呢？","answer":"保留绑定，外面改后读新值。","hintCount":1,"expectedCorrect":true,"expectedIndependent":false,"allowedEvidence":["turn-13"]},
+    {"caseId":"closure-14","category":"hinted","pointId":"closure","question":"闭包读取的是创建时的值还是变量绑定？外部重新赋值后呢？","answer":"函数访问同一变量，所以会看到更新。","hintCount":2,"expectedCorrect":true,"expectedIndependent":false,"allowedEvidence":["turn-14"]},
+    {"caseId":"closure-15","category":"hinted","pointId":"closure","question":"闭包读取的是创建时的值还是变量绑定？外部重新赋值后呢？","answer":"捕获的是绑定，调用读取最新值。","hintCount":1,"expectedCorrect":true,"expectedIndependent":false,"allowedEvidence":["turn-15"]},
+    {"caseId":"closure-16","category":"hinted","pointId":"closure","question":"闭包读取的是创建时的值还是变量绑定？外部重新赋值后呢？","answer":"没复制值，外层变量更新后读到新内容。","hintCount":2,"expectedCorrect":true,"expectedIndependent":false,"allowedEvidence":["turn-16"]},
+    {"caseId":"closure-17","category":"paraphrase","pointId":"closure","question":"闭包读取的是创建时的值还是变量绑定？外部重新赋值后呢？","answer":"像共用一个格子，换掉内容后看到的是新的。","hintCount":0,"expectedCorrect":true,"expectedIndependent":true,"allowedEvidence":["turn-17"]},
+    {"caseId":"closure-18","category":"paraphrase","pointId":"closure","question":"闭包读取的是创建时的值还是变量绑定？外部重新赋值后呢？","answer":"记住的是去哪儿找，取的时候才看里面是什么。","hintCount":0,"expectedCorrect":true,"expectedIndependent":true,"allowedEvidence":["turn-18"]},
+    {"caseId":"closure-19","category":"paraphrase","pointId":"closure","question":"闭包读取的是创建时的值还是变量绑定？外部重新赋值后呢？","answer":"两边用的是同一个名字对应的存储位置，改了就能看到。","hintCount":0,"expectedCorrect":true,"expectedIndependent":true,"allowedEvidence":["turn-19"]},
+    {"caseId":"closure-20","category":"paraphrase","pointId":"closure","question":"闭包读取的是创建时的值还是变量绑定？外部重新赋值后呢？","answer":"它留着访问入口，读时才拿那个变量现在的值。","hintCount":0,"expectedCorrect":true,"expectedIndependent":true,"allowedEvidence":["turn-20"]}
+  ]
+}
