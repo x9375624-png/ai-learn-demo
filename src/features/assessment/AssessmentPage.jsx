@@ -358,8 +358,8 @@ function SessionContent({ resource, assessment, params, userId, tutorDraft, conn
   );
 }
 export default function AssessmentPage({ id, params, userId }) {
-  const resource = useResource(`/assessments/${id}`, { poll: true });
-  const { draft, connectionLost } = useAssessmentSession(id, userId, Boolean(resource.data?.assessment?.mastery), resource.update, resource.reload);
+  const resource = useResource(`/assessments/${id}`);
+  const { draft, connectionLost } = useAssessmentSession(id, userId, resource.data?.assessment, resource.update, resource.reload);
   return (
     <Resource resource={resource}>
       {({ assessment }) => (

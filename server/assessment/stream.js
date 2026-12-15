@@ -1,7 +1,9 @@
+import { syncKey } from "./store.js";
+
 export function assessmentStream(req, res, store, worker, id) {
   res.set({ "Content-Type": "text/event-stream; charset=utf-8", "X-Accel-Buffering": "no" });
   res.flushHeaders();
-  let revision = -1;
+  let previous;
   let cursor = null;
   let heartbeatAt = Date.now();
   const send = (event, value) => res.write(`event: ${event}\ndata: ${JSON.stringify({ sessionId: id, ...value })}\n\n`);
@@ -16,8 +18,9 @@ export function assessmentStream(req, res, store, worker, id) {
       send("unavailable", { status: 404 });
       return res.end();
     }
-    if (state.revision !== revision) {
-      revision = state.revision;
+    const key = syncKey(state);
+    if (key.some((value, i) => value !== previous?.[i])) {
+      previous = key;
       send("snapshot", { assessment: store.state(id, req.user.id) });
     }
     const running = state.job_status === "running" && worker.getDraft(state.current_job_id);
@@ -30,7 +33,7 @@ export function assessmentStream(req, res, store, worker, id) {
       const { id: messageId, attempt, pointId, kind, text } = draft;
       if (cursor?.id !== messageId || cursor.attempt !== attempt) {
         cursor = { id: messageId, attempt, offset: 0, seq: 0 };
-        send("start", { id: messageId, attempt, pointId, kind, revision });
+        send("start", { id: messageId, attempt, pointId, kind, revision: state.revision });
       }
       if (text.length > cursor.offset) {
         send("delta", { id: messageId, attempt, seq: ++cursor.seq, text: text.slice(cursor.offset) });

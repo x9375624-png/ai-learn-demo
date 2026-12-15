@@ -67,7 +67,8 @@ const origin = "http://127.0.0.1:" + server.address().port;
 let browser;
 try {
   browser = await chromium.launch({ channel: "msedge", headless: true });
-  const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 960 } });
+  const page = await context.newPage();
   const browserErrors = [];
   page.on("pageerror", (error) => browserErrors.push(error.message));
   page.setDefaultTimeout(10000);
@@ -95,6 +96,43 @@ try {
   await button("开始测评").click();
   await heading("掌握图谱").waitFor();
   const sessionUrl = page.url();
+  if (process.env.BASELINE_DIST) {
+    const { readFile } = await import("node:fs/promises");
+    const { join } = await import("node:path");
+    const root = process.env.BASELINE_DIST;
+    const html = await readFile(join(root, "index.html"), "utf8");
+    const baseline = html.match(/src="(\/assets\/index-[\w-]+\.js)"/)[1];
+    const bundle = origin + "/assets/*.js";
+
+    await wait(1500);
+    for (const phase of ["before", "after"]) {
+      await page.route(bundle, route => route.fulfill({
+        path: phase === "before" ? join(root, baseline) : join("dist", new URL(route.request().url()).pathname),
+        contentType: "application/javascript",
+      }));
+      const rows = [];
+      const record = async res => {
+        if (!/\/api\/assessments\/[^/]+(\/revision)?$/.test(res.url())) return;
+        const bytes = (await res.body()).length;
+        rows.push([res.url().endsWith("/revision") ? "revision" : "full", bytes, res.request().timing().responseEnd, res.status()]);
+      };
+      page.on("response", record);
+      const start = performance.now();
+      await page.reload();
+      await heading("掌握图谱").waitFor();
+      await wait(60000 - (performance.now() - start));
+      page.off("response", record);
+      await page.unroute(bundle);
+      assert.ok(rows.length && rows.every(row => row[3] === 200));
+      console.log(phase, JSON.stringify(rows));
+      assert.equal(page.url(), sessionUrl);
+    }
+  }
+  const peer = await page.context().newPage();
+  peer.setDefaultTimeout(10000);
+  await peer.route("**/events", route => route.abort());
+  await peer.goto(sessionUrl);
+  await peer.getByText("连接中断，正在同步已保存的会话…").waitFor();
   const input = page.getByRole("textbox", { name: "你的回答", exact: true });
   await page.getByRole("checkbox", { name: "显示评估过程" }).check();
   await input.fill("闭包保留创建时的值快照。");
@@ -114,6 +152,11 @@ try {
   await text("部分正确 · 理解 · 反例引导").waitFor();
   assert.equal(await input.isDisabled(), true);
 
+  // A second tab without SSE must catch up via revision + full GET.
+  await peer.getByText("闭包保留创建时的值快照。", { exact: true }).waitFor();
+  await peer.unroute("**/events");
+  await peer.getByText("如果外部变量后来改变，", { exact: true }).waitFor();
+  await peer.close();
   app.locals.closeAssessmentStreams();
   await text("连接中断，正在同步已保存的会话…").waitFor();
   await text("如果外部变量后来改变，").waitFor();
@@ -157,6 +200,7 @@ try {
   await text("80 分").waitFor();
   await text("已测 2/3 个知识点").waitFor();
 
+  await page.waitForResponse(res => res.url().endsWith("/report") && res.ok(), { timeout: 5000 });
   await button("重试生成画像与建议").click();
   await heading("认知画像").waitFor();
   await heading("辨别变量绑定").waitFor();
@@ -189,6 +233,18 @@ try {
   assert.equal(removed.status(), 200);
   await text("找不到对应测评。").first().waitFor();
   assert.equal(await heading("认知画像").count(), 0);
+  assert.equal((await page.request.get(origin + "/api/assessments/" + originalId + "/revision")).status(), 404);
+  for (const [route, endpoint] of [
+    ["topics", "/api/topics"],
+    ["history", "/api/assessments"],
+    ["jobs/" + topic.jobId, "/api/jobs/" + topic.jobId],
+  ]) {
+    const matches = res => new URL(res.url()).pathname === endpoint && res.ok();
+    const initial = page.waitForResponse(matches);
+    await page.goto(origin + "/#/" + route);
+    await initial;
+    await page.waitForResponse(matches, { timeout: 5000 });
+  }
   assert.deepEqual(browserErrors, []);
   console.log("Stage 10 Edge acceptance passed with deterministic model responses and real HTTP/SSE, including the 80-point case and narrative retry.");
 } finally {

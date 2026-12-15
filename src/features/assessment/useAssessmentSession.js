@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useState } from "react";
-import { apiEvents } from "../../api/client";
+import { api, apiEvents } from "../../api/client";
 import { updateTutorDraft } from "./tutorDraft";
 
 function draftReducer(state, action) {
@@ -7,10 +7,43 @@ function draftReducer(state, action) {
   return updateTutorDraft(state, action.type, action.data);
 }
 
-export function useAssessmentSession(id, userId, enabled, update, reload) {
+export function useAssessmentSession(id, userId, assessment, update, reload) {
+  const current = assessment?.id === id && assessment.status !== "completed";
+  const enabled = current && Boolean(assessment.mastery);
+  const [connected, setConnected] = useState(false);
+  const key = JSON.stringify(assessment?.sync);
+  useEffect(() => {
+    if (!current) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const path = `/assessments/${id}`;
+    const delay = enabled && connected ? 15000 : 2000;
+    let timer;
+    async function check() {
+      try {
+        const version = key && await api(path + "/revision", { signal });
+        if (!signal.aborted && (!version || JSON.stringify(version.sync) !== key)) {
+          const result = await api(path, { signal });
+          if (!signal.aborted) update(result);
+        }
+      } catch (error) {
+        if (!signal.aborted && [401, 403, 404, 409].includes(error.status)) reload();
+      } finally {
+        if (!signal.aborted) timer = setTimeout(check, delay);
+      }
+    }
+    timer = setTimeout(check, delay);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [id, userId, current, enabled, connected, key, update, reload]);
   const [connectionLost, setConnectionLost] = useState(false);
   const [draft, dispatch] = useReducer(draftReducer, null);
   useEffect(() => {
+    setConnected(false);
+    setConnectionLost(false);
+    dispatch({ type: "disconnect" });
     if (!enabled) return;
     const controller = new AbortController();
     let timer;
@@ -29,6 +62,7 @@ export function useAssessmentSession(id, userId, enabled, update, reload) {
           }
           if (type === "snapshot") {
             update({ assessment: event.assessment });
+            setConnected(true);
             setConnectionLost(false);
             reconnectDelay = 750;
             continue;
@@ -46,6 +80,7 @@ export function useAssessmentSession(id, userId, enabled, update, reload) {
       }
       if (controller.signal.aborted) return;
       dispatch({ type: "disconnect" });
+      setConnected(false);
       setConnectionLost(true);
       timer = setTimeout(connect, reconnectDelay);
       reconnectDelay = Math.min(reconnectDelay * 2, 5000);

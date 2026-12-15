@@ -80,9 +80,13 @@ test("layered assessments resume idempotently, preserve checkpoints and finish w
   const state = async () => (await call(path)).assessment;
   const settled = () => until(state, (session) => !session.processing);
   const first = await settled();
+  assert.deepEqual(await call(path + "/revision"), { sync: first.sync });
+  assert.equal(first.sync[0], first.revision);
   const command = { clientRequestId: "one", expectedRevision: first.revision, action: "answer", content: "  sample\n    indentation" };
   await call(path + "/answers", command);
   const failed = await settled();
+  assert.notDeepEqual(failed.sync, first.sync);
+  assert.deepEqual(await call(path + "/revision"), { sync: failed.sync });
   assert.equal(failed.canRetry, true);
   assert.equal(failed.evaluationEvents[0].correctness, "correct");
   assert.equal(failed.mastery[0].status, "mastered");

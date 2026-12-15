@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { isOlder } from "./assessmentOrder";
 import { api } from "./client";
 export function useResource(path, { poll = false } = {}) {
   const [refresh, setRefresh] = useState(0);
@@ -13,8 +14,7 @@ export function useResource(path, { poll = false } = {}) {
         if (alive)
           setState((s) => ({
             data:
-              (s.data?.assessment?.revision ?? -1) >
-              (data.assessment?.revision ?? Infinity)
+              isOlder(s.data?.assessment, data.assessment)
                 ? s.data
                 : data,
             loading: false,
@@ -43,7 +43,7 @@ export function useResource(path, { poll = false } = {}) {
     reload: useCallback(() => setRefresh((n) => n + 1), []),
     update: useCallback(
       (data) => setState((current) =>
-        (current.data?.assessment?.revision ?? -1) > (data.assessment?.revision ?? Infinity)
+        isOlder(current.data?.assessment, data.assessment)
           ? current : { data, loading: false, error: "" }),
       [],
     ),

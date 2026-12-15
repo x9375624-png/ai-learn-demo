@@ -1,13 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { openAdvancedStore } from "./advanced.js";
 
+export function syncKey(row) {
+  return [row.revision, row.current_job_id, row.job_status, row.job_attempt];
+}
+
 export function openAssessmentStore({ db, transaction }) {
   const advanced = openAdvancedStore(db);
   const readRevision = db.prepare(`SELECT a.revision, a.current_job_id, j.status AS job_status, j.attempt AS job_attempt
     FROM assessments a LEFT JOIN assessment_jobs j ON j.id = a.current_job_id
     WHERE a.id = ? AND a.owner_id = ? AND a.deleted_at IS NULL`);
   const readState = db.prepare(`
-    SELECT a.*, j.status AS job_status, j.error AS job_error, j.kind AS job_kind,
+    SELECT a.*, j.status AS job_status, j.attempt AS job_attempt, j.error AS job_error, j.kind AS job_kind,
       c.action AS current_action,
       (SELECT json_group_array(json_object('id', id, 'turnNo', turn_no, 'role', role, 'kind', kind,
         'content', content, 'pointId', point_id, 'hintLevel', hint_level))
@@ -126,6 +130,7 @@ export function openAssessmentStore({ db, transaction }) {
       topicTitle: row.topic_title,
       status: row.status,
       revision: row.revision,
+      sync: syncKey(row),
       currentPointId: row.current_point_id,
       turns: messages,
       evaluations,

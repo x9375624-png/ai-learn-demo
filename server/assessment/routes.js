@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { field, HttpError } from "../http.js";
+import { syncKey } from "./store.js";
 import { assessmentStream } from "./stream.js";
 
 const missing = () => new HttpError(404, "找不到对应测评。");
@@ -84,6 +85,12 @@ export function addAssessmentRoutes(router, courseStore, store, worker, { legacy
     const assessment = store.state(req.params.id, req.user.id);
     if (!assessment) throw missing();
     res.json({ assessment });
+  });
+
+  router.get("/assessments/:id/revision", (req, res) => {
+    const row = store.readRevision.get(req.params.id, req.user.id);
+    if (!row) throw missing();
+    res.json({ sync: syncKey(row) });
   });
 
   router.get("/assessments/:id/events", (req, res) => {
