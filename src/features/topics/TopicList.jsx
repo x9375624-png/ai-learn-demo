@@ -3,7 +3,9 @@ import { navigate } from "../../navigation";
 import { Box, T, Button, Field, Pill, Resource, PageHead } from "../../ui";
 export default function TopicList({ params }) {
   const query = params.get("query") || "";
-  const resource = useResource(`/topics?query=${encodeURIComponent(query)}`, {
+  const cursor = params.get("cursor");
+  const path = "/topics?query=" + encodeURIComponent(query);
+  const resource = useResource(path + "&limit=20" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""), {
     poll: true,
   });
   return (
@@ -23,13 +25,14 @@ export default function TopicList({ params }) {
         />{query && <Button variant="search-clear" accessibilityLabel="清空搜索" onPress={() => navigate('/topics')}>×</Button>}</Box>
       </Box>
       <Resource resource={resource}>
-        {({ topics }) =>
+        {({ topics, nextCursor }) =>
           !topics.length ? (
             <Box ui="empty">
               <T ui="heading">
-                {query ? "没有相关主题" : "还没有学习主题"}
+                {cursor ? "本页已无主题" : query ? "没有相关主题" : "还没有学习主题"}
               </T>
-              {!query && <Button
+              {cursor && <Button onPress={() => navigate(path)}>返回首页</Button>}
+              {!query && !cursor && <Button
                 onPress={() => navigate("/create")}
               >
                 创建第一个主题
@@ -72,6 +75,10 @@ export default function TopicList({ params }) {
                   </Box>
                 ))}
               </Box>
+              {(cursor || nextCursor) && <Box ui="list-toolbar">
+                {cursor && <Button onPress={() => navigate(path)}>返回首页</Button>}
+                {nextCursor && <Button onPress={() => navigate(path + "&cursor=" + nextCursor)}>下一页</Button>}
+              </Box>}
             </>
           )
         }

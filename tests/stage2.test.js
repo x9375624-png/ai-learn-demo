@@ -17,6 +17,7 @@ const credentials = (name) => ({
 const timing = { pollMs: 10, leaseMs: 250, heartbeatMs: 40 };
 
 function restoreLegacySchema(db, version) {
+  db.exec("DROP TRIGGER summarize_INSERT; DROP TRIGGER summarize_UPDATE; DROP TABLE course_summaries; DROP INDEX active_topics_order");
   for (const { name } of db.prepare("SELECT name FROM sqlite_schema WHERE type='trigger' AND name LIKE '%_mismatch'").all())
     db.exec("DROP TRIGGER " + name);
   db.exec(`
@@ -187,7 +188,7 @@ test("only the owner can delete a completed assessment and its report becomes in
   const legacyActive = (await again(assessmentPath(otherOwn.id))).body.assessment;
   assert.equal(legacyActive.id, otherOwn.id);
   assert.equal(legacyActive.mastery, undefined);
-  assert.equal(reopened.store.db.prepare("PRAGMA user_version").get().user_version, 3);
+  assert.equal(reopened.store.db.prepare("PRAGMA user_version").get().user_version, 4);
   assert.ok(reopened.store.db.prepare('SELECT deleted_at FROM assessments WHERE id=?').get(initial.id).deleted_at);
 });
 
@@ -223,7 +224,7 @@ test("existing databases migrate safely and deleted queued assessments never res
   restoreLegacySchema(old, 0);
   old.close();
   const migrated = await open(makeAssessmentAI(), { ...timing, enabled: false });
-  assert.equal(migrated.store.db.prepare("PRAGMA user_version").get().user_version, 3);
+  assert.equal(migrated.store.db.prepare("PRAGMA user_version").get().user_version, 4);
   const owner = migrated.client();
   await owner('/auth/login', 'POST', credentials('learner'));
   assert.equal((await owner(assessmentPath(initial.id))).status, 200);

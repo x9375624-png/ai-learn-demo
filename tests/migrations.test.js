@@ -19,7 +19,7 @@ test("a new database has the entire versioned schema and reopens at the same ver
   for (let attempt = 0; attempt < 2; attempt++) {
     const { db } = openStore(path);
     try {
-      assert.equal(db.prepare("PRAGMA user_version").get().user_version, 3);
+      assert.equal(db.prepare("PRAGMA user_version").get().user_version, 4);
       assert.equal(db.prepare("SELECT count(*) AS n FROM course_versions").get().n, 0);
       assert.equal(db.prepare("SELECT count(*) AS n FROM assessment_reports").get().n, 0);
       assert.equal(db.prepare("SELECT count(*) AS n FROM assessment_mastery").get().n, 0);
@@ -74,7 +74,7 @@ test("concurrent first starts both open the migrated database", async (t) => {
     const results = workers.map(worker => once(worker, "message"));
     Atomics.store(gate, 0, 1);
     Atomics.notify(gate, 0);
-    assert.deepEqual(await Promise.all(results), [[3], [3]]);
+    assert.deepEqual(await Promise.all(results), [[4], [4]]);
   } finally {
     await Promise.all(workers.map(worker => worker.terminate()));
   }
@@ -159,7 +159,7 @@ test("ownership holds across inserts, switches, replacements and parent edits", 
 
 function versionTwo(path) {
   const { db } = openStore(path);
-  // Undo only v3 schema objects before inserting synthetic legacy rows.
+  db.exec("DROP TRIGGER summarize_INSERT; DROP TRIGGER summarize_UPDATE; DROP TABLE course_summaries; DROP INDEX active_topics_order");
   for (const { name } of db.prepare("SELECT name FROM sqlite_schema WHERE type='trigger' AND name LIKE '%_mismatch'").all())
     db.exec("DROP TRIGGER " + name);
   db.exec("DROP INDEX assessments_current_job; PRAGMA user_version=2");
@@ -177,7 +177,7 @@ test("v2 upgrade preserves report references and deleted assessments", (t) => {
   `);
   old.close();
   using db = openStore(path).db;
-  assert.equal(db.prepare("PRAGMA user_version").get().user_version, 3);
+  assert.equal(db.prepare("PRAGMA user_version").get().user_version, 4);
   assert.equal(db.prepare("SELECT content FROM assessment_reports r JOIN assessment_turns t ON t.assessment_id=r.assessment_id AND t.id=json_extract(report_json,'$.evidenceTurnIds[0]')").get().content, "binding");
   assert.equal(db.prepare("SELECT deleted_at FROM assessments WHERE id='y'").get().deleted_at, "today");
   assert.throws(() => db.exec(wrongJob), /assessment_job_mismatch/);
@@ -196,4 +196,34 @@ test("dirty v2 aborts with all three counts and leaves rows untouched", (t) => {
   assert.equal(db.prepare("PRAGMA user_version").get().user_version, 2);
   assert.equal(db.prepare("SELECT current_job_id FROM assessments WHERE id='y'").get().current_job_id, "j");
   assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name LIKE '%_mismatch'").get().n, 0);
+});
+
+test("v4 backfills v3 snapshots and records later publication atomically", t => {
+  const path = temporaryDatabase(t);
+  const old = openStore(path).db;
+  old.exec("DROP TRIGGER summarize_INSERT; DROP TRIGGER summarize_UPDATE; DROP TABLE course_summaries; DROP INDEX active_topics_order; PRAGMA user_version=3");
+  seed(old);
+  const snapshot = JSON.stringify({ overview: "合成", points: [{}, {}], estimatedMinutes: 24 });
+  old.prepare("UPDATE course_versions SET course_json=? WHERE id='v'").run(snapshot);
+  old.exec("INSERT INTO course_versions(id, topic_id) VALUES ('w','b')");
+  old.close();
+  const { db } = openStore(path);
+  try {
+    const rows = () => db.prepare("SELECT * FROM course_summaries ORDER BY version_id").all();
+    assert.equal(rows().length, 1);
+    assert.deepEqual({ ...rows()[0] }, { version_id: "v", overview: "合成", point_count: 2, estimated_minutes: 24 });
+    assert.equal(db.prepare("SELECT course_json FROM course_versions WHERE id='v'").get().course_json, snapshot);
+    assert.throws(() => db.exec("UPDATE course_versions SET course_json=NULL WHERE id='v'"), /immutable/);
+    const publish = db.prepare("UPDATE course_versions SET course_json=? WHERE id='w'");
+    db.exec("BEGIN");
+    publish.run(snapshot);
+    assert.equal(rows().length, 2);
+    db.exec("ROLLBACK");
+    assert.equal(rows().length, 1);
+    publish.run(snapshot);
+    assert.equal(rows()[1].point_count, 2);
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+  } finally {
+    db.close();
+  }
 });

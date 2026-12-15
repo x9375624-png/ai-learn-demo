@@ -7,10 +7,24 @@ import { maxAnswerLength, maxHistoryTurns, maxQuestionLength } from "../shared/l
 const topicQuery = `SELECT t.*, j.id AS job_id, j.status, j.version_id, c.course_json
   FROM topics t JOIN generation_jobs j ON j.topic_id = t.id JOIN course_versions c ON c.id = j.version_id`;
 
-function serializeTopic(
-  row,
-  course = row.course_json && JSON.parse(row.course_json),
-) {
+function pagination({ limit, cursor }) {
+  if (limit === undefined && cursor === undefined) return { size: -1 };
+  const invalid = () => new HttpError(400, "分页参数无效。");
+  if (typeof limit !== "string" || !/^(?:[1-9]\d?|100)$/.test(limit)) throw invalid();
+  const size = Number(limit);
+  if (cursor === undefined) return { size };
+  if (typeof cursor !== "string" || cursor.length > 512 || !/^[\w-]+$/.test(cursor)) throw invalid();
+  let key;
+  try {
+    key = JSON.parse(Buffer.from(cursor, "base64url").toString());
+  } catch {
+    throw invalid();
+  }
+  if (!Array.isArray(key) || key.length !== 2 || key.some(v => typeof v !== "string" || !v)) throw invalid();
+  return { size, key };
+}
+
+function serializeTopic(row, course) {
   return {
     id: row.id,
     title: row.title,
@@ -20,9 +34,9 @@ function serializeTopic(
     creatorId: row.creator_id,
     versionId: row.version_id,
     createdAt: row.created_at,
-    overview: course?.overview ?? null,
-    pointCount: course?.points.length ?? 0,
-    estimatedMinutes: course?.estimatedMinutes ?? 0,
+    overview: course?.overview ?? row.overview ?? null,
+    pointCount: course?.points.length ?? row.point_count ?? 0,
+    estimatedMinutes: course?.estimatedMinutes ?? row.estimated_minutes ?? 0,
     jobId: row.job_id,
   };
 }
@@ -39,13 +53,16 @@ export function addTopics(router, store, worker, ai) {
   const activeTopic = db.prepare(
     topicQuery + " WHERE t.id = ? AND t.team_id = ? AND t.deleted_at IS NULL",
   );
-  const activeList = db.prepare(
-    topicQuery +
-      ` WHERE t.team_id = ? AND t.deleted_at IS NULL
-    AND (instr(lower(t.title), lower(?)) > 0 OR instr(lower(t.audience), lower(?)) > 0
-      OR instr(lower(t.requirements), lower(?)) > 0)
-    ORDER BY t.created_at DESC, t.id`,
-  );
+  const activeList = db.prepare(`
+    SELECT t.id, t.title, t.audience, t.requirements, t.creator_id, t.created_at,
+      j.id AS job_id, j.status, j.version_id, s.overview, s.point_count, s.estimated_minutes
+    FROM topics t JOIN generation_jobs j ON j.topic_id = t.id
+    LEFT JOIN course_summaries s ON s.version_id = j.version_id
+    WHERE t.team_id = ? AND t.deleted_at IS NULL
+      AND (? IS NULL OR t.created_at < ? OR (t.created_at = ? AND t.id > ?))
+      AND (instr(lower(t.title), lower(?)) > 0 OR instr(lower(t.audience), lower(?)) > 0
+        OR instr(lower(t.requirements), lower(?)) > 0)
+    ORDER BY t.created_at DESC, t.id LIMIT ?`);
   const existing = db.prepare(
     topicQuery + " WHERE t.creator_id = ? AND t.client_request_id = ?",
   );
@@ -81,11 +98,19 @@ export function addTopics(router, store, worker, ai) {
     if (raw !== undefined && (typeof raw !== "string" || raw.length > 160))
       throw new HttpError(400, "检索词过长或格式无效。");
     const query = raw?.trim() ?? "";
-    res.json({
-      topics: activeList
-        .all(req.user.teamId, query, query, query)
-        .map((row) => serializeTopic(row)),
-    });
+    const { size, key } = pagination(req.query);
+    const [date, id] = key ?? [null, null];
+    const rows = activeList.all(req.user.teamId, date, date, date, id, query, query, query,
+      size === -1 ? -1 : size + 1);
+    const more = size !== -1 && rows.length > size;
+    if (more) rows.pop();
+    const result = { topics: rows.map(row => serializeTopic(row)) };
+    if (size !== -1) {
+      const last = rows.at(-1);
+      result.nextCursor = more
+        ? Buffer.from(JSON.stringify([last.created_at, last.id])).toString("base64url") : null;
+    }
+    res.json(result);
   });
 
   router.post("/topics", (req, res) => {

@@ -163,6 +163,30 @@ const migrations = [
     guard("assessment_jobs", "DELETE",
       "EXISTS (SELECT 1 FROM assessments WHERE current_job_id=OLD.id)", "assessment_job_mismatch");
   },
+  // Keep the published snapshot immutable. The summary is written in the
+  // same transaction as publication, including imports of completed courses.
+  (db) => {
+    const projection = (source) => `${source}.id,
+      json_extract(${source}.course_json, '$.overview'),
+      json_array_length(${source}.course_json, '$.points'),
+      json_extract(${source}.course_json, '$.estimatedMinutes')`;
+    db.exec(`
+      CREATE TABLE course_summaries (
+        version_id TEXT PRIMARY KEY REFERENCES course_versions(id) ON DELETE CASCADE,
+        overview TEXT, point_count INTEGER, estimated_minutes INTEGER
+      );
+      INSERT INTO course_summaries SELECT ${projection("c")}
+        FROM course_versions c WHERE c.course_json IS NOT NULL;
+      CREATE INDEX active_topics_order ON topics(team_id, created_at DESC, id)
+        WHERE deleted_at IS NULL;
+    `);
+    for (const action of ["INSERT", "UPDATE OF course_json"]) {
+      db.exec(`CREATE TRIGGER summarize_${action.split(" ")[0]} AFTER ${action} ON course_versions
+        WHEN NEW.course_json IS NOT NULL BEGIN
+          INSERT INTO course_summaries VALUES (${projection("NEW")});
+        END;`);
+    }
+  },
 ];
 
 export function migrateStore({ db, transaction }) {
