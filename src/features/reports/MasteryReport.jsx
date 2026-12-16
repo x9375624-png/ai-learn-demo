@@ -1,4 +1,5 @@
 import { levels, masteryLabels } from "../../../shared/mastery";
+import StartAssessment from "../assessment/StartAssessment";
 import { navigate } from "../../navigation";
 import { Box, Button, ErrorBox, Heading, Pill, T, dateText } from "../../ui";
 
@@ -14,18 +15,40 @@ function EvidenceLinks({ ids, assessment, label }) {
   });
 }
 
-export function MasteryReport({ assessment, statistics, narrative, status, job, retry, busy }) {
+function Attempt({ label, session, status, hintCount }) {
+  return <Box ui="profile-card">
+    <Heading level={3}>{label}</Heading>
+    {!session ? <T ui="muted">原报告已不可用</T> : <>
+      <T>{masteryLabels[status]} · 提示 {hintCount} 次</T>
+      {!session.turns.length && <T ui="muted">没有作答，未计分</T>}
+      <EvidenceLinks ids={session.turns.map(turn => turn.id)} assessment={session} />
+    </>}
+  </Box>;
+}
+
+export function MasteryReport({ retest, previous, hintCount, assessment, statistics, narrative, status, job, retry, busy }) {
   const review = (pointId) => navigate(`/learn/${assessment.topicId}?version=${assessment.courseVersionId}&point=${pointId}`);
   const title = (pointId) => statistics.pointResults.find((point) => point.pointId === pointId)?.title;
   return (
     <>
       <Box ui="report-summary">
-        <Heading level={2}>综合掌握度</Heading>
+        <Heading level={2}>{retest ? "单点复测 · " + title(retest.pointId) : "综合掌握度"}</Heading>
         <T ui="stat-number">{statistics.score === null ? "暂无有效测评" : `${statistics.score} 分`}</T>
         <T ui="lead">已测 {statistics.tested}/{statistics.total} 个知识点</T>
         <T ui="small muted">{assessment?.createdAt && dateText(assessment.createdAt)}{assessment?.endReason === "early" ? " · 提前结束" : ""}</T>
         <T ui="notice">画像仅描述本次作答表现。未测项不计分，长期保持尚未验证。</T>
       </Box>
+      {retest && assessment && <Box ui="report-point">
+        <Heading level={2}>两次作答对比</Heading>
+        <T ui="small muted">提示次数包括主动请求、导师提示和反例引导。</T>
+        <Box ui="retest-grid">
+          <Attempt label="上次作答" session={previous && { ...previous, id: retest.assessmentId }}
+            status={previous?.status} hintCount={previous?.hintCount} />
+          <Attempt label="本次复测" session={{ id: assessment.id, turns: assessment.turns.filter(
+            turn => turn.role === "learner" && turn.pointId === retest.pointId) }}
+            status={statistics.pointResults[0].status} hintCount={hintCount} />
+        </Box>
+      </Box>}
       <Box ui="report-results">
         <Box ui="report-point"><Heading level={2}>知识点结论</Heading></Box>
         {statistics.pointResults.map((point) => {
@@ -33,7 +56,12 @@ export function MasteryReport({ assessment, statistics, narrative, status, job, 
           return <Box ui="report-point" key={point.pointId}>
             <Box ui="row between"><Heading level={3}>{point.title}</Heading><Pill>{masteryLabels[point.status]}</Pill></Box>
             <T ui="muted">已达 {reached == null ? "—" : levels[reached]} · 目标 {levels[point.targetLevel]}</T>
-            <EvidenceLinks ids={point.evidenceTurnIds} assessment={assessment} />
+            {!retest && <EvidenceLinks ids={point.evidenceTurnIds} assessment={assessment} />}
+            {assessment?.canStartNew && status === "ready" && point.status !== "not_tested" &&
+              point.evidenceTurnIds.length > 0 && <StartAssessment
+                key={statistics.id} versionId={assessment.courseVersionId} label="只复测这个知识点"
+                retest={{ assessmentId: assessment.id, reportId: statistics.id, pointId: point.pointId }}
+              />}
             {assessment && <Button variant="quiet" onPress={() => review(point.pointId)}>复习这个知识点</Button>}
           </Box>;
         })}

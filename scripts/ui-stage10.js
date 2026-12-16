@@ -50,6 +50,14 @@ const ai = makeAssessmentAI({
   },
   async narrative({ turns }) {
     if (++countNarratives === 1) throw Error("test narrative interrupted");
+    if (turns.length === 1) {
+      const { pointId, id } = turns[0];
+      const evidenceIds = [id];
+      return {
+        claims: [{ pointId, title: "概念解释", description: "记录了对概念的解释。", evidenceIds }],
+        suggestions: [{ pointId, action: "回顾示例并尝试改写。", evidenceIds }],
+      };
+    }
     return {
       claims: [
         { pointId: "intro", title: "辨别变量绑定", description: "先把闭包理解成值快照，随后通过反例解释了变量更新后的读值。", evidenceIds: turns.slice(0, 2).map((turn) => turn.id) },
@@ -229,6 +237,43 @@ try {
   const originalId = sessionUrl.split("/").at(-1);
   await page.goto(origin + "/#/reports/" + originalId);
   await heading("认知画像").waitFor();
+  const repeat = button("只复测这个知识点");
+  assert.equal(await repeat.count(), 2);
+  await repeat.first().click();
+  await text("你能用自己的话解释「基础」中的概念吗？").waitFor();
+  await input.fill("复测时读取变量最新的值。");
+  await button("提交回答").click();
+  await heading("两次作答对比").waitFor();
+  await text("已测 1/1 个知识点").waitFor();
+  const grid = page.locator('[data-ui~="retest-grid"]');
+  for (const quote of ["它读取更新后的变量绑定。", "复测时读取变量最新的值。", "提示 1 次", "提示 0 次"])
+    assert.ok((await grid.innerText()).includes(quote), quote);
+  const columns = () => grid.evaluate(el => getComputedStyle(el).gridTemplateColumns.split(" ").length);
+  assert.equal(await columns(), 2);
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await columns(), 1);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await grid.getByRole("button", { name: "查看第 1 轮原话" }).first().click();
+  await page.waitForURL(url => url.href.startsWith(sessionUrl + "?evidence="));
+  await button("查看报告").click();
+  await heading("辨别变量绑定").waitFor();
+  const { report } = await request("/assessments/" + originalId + "/report");
+  const { assessment: second } = await request("/assessments", {
+    clientRequestId: "practice-only", courseVersionId: report.courseVersionId,
+    retest: { assessmentId: originalId, reportId: report.id, pointId: "practice" },
+  });
+  assert.deepEqual(second.mastery.map(point => point.pointId), ["practice"]);
+  await page.goto(origin + "/#/assessments/" + second.id);
+  await text("你能用自己的话解释「练习」中的概念吗？").waitFor();
+  await button("提前结束").click();
+  await button("结束并生成报告").click();
+  await text("已测 0/1 个知识点").waitFor();
+  await text("没有作答，未计分").waitFor();
+  assert.equal(await repeat.count(), 0);
+  assert.ok((await grid.innerText()).includes("解释变量的绑定和调用时的求值过程。"));
+  await page.goto(origin + "/#/reports/" + originalId);
+  await heading("辨别变量绑定").waitFor();
   const removed = await page.request.delete(origin + "/api/assessments/" + originalId);
   assert.equal(removed.status(), 200);
   await text("找不到对应测评。").first().waitFor();
@@ -246,7 +291,7 @@ try {
     await page.waitForResponse(matches, { timeout: 5000 });
   }
   assert.deepEqual(browserErrors, []);
-  console.log("Stage 10 Edge acceptance passed with deterministic model responses and real HTTP/SSE, including the 80-point case and narrative retry.");
+  console.log("Stage 10 Edge acceptance passed with deterministic model responses and real HTTP/SSE, including narrative retry and single-point retest comparisons.");
 } finally {
   releaseCounter();
   releaseRepair();

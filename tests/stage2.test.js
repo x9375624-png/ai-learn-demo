@@ -17,7 +17,7 @@ const credentials = (name) => ({
 const timing = { pollMs: 10, leaseMs: 250, heartbeatMs: 40 };
 
 function restoreLegacySchema(db, version) {
-  db.exec("DROP TRIGGER summarize_INSERT; DROP TRIGGER summarize_UPDATE; DROP TABLE course_summaries; DROP INDEX active_topics_order");
+  db.exec("DROP TABLE assessment_retests; DROP TRIGGER summarize_INSERT; DROP TRIGGER summarize_UPDATE; DROP TABLE course_summaries; DROP INDEX active_topics_order");
   for (const { name } of db.prepare("SELECT name FROM sqlite_schema WHERE type='trigger' AND name LIKE '%_mismatch'").all())
     db.exec("DROP TRIGGER " + name);
   db.exec(`
@@ -39,13 +39,13 @@ function database(t) {
     for (const instance of instances.reverse()) await instance.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  return async (ai = makeAssessmentAI(), assessmentWorker = timing) => {
+  return async (ai = makeAssessmentAI(), assessmentWorker = timing, legacyAssessments = true) => {
     const app = createApp({
       dbPath: join(dir, "test.db"),
       ai,
       worker: { pollMs: 10 },
       assessmentWorker,
-      legacyAssessments: true,
+      legacyAssessments,
     });
     const server = await new Promise((resolve) => {
       const listening = app.listen(0, "127.0.0.1", () => resolve(listening));
@@ -144,6 +144,78 @@ const submit = (client, path, state, clientRequestId, action = "answer") =>
     content: "本次回答",
   });
 
+test("single-point retests bind a private, completed report to a new isolated attempt", async (t) => {
+  const instance = await database(t)(makeAssessmentAI({
+    async tutorReply({ action }) { return action === "opening" ? "如何解释这个概念？" : "已记录。"; },
+    async assessRound() {
+      return { correctness: "correct", covered: [], missing: [], misconceptions: [], rationale: "符合要求。" };
+    },
+    async narrative({ turns }) {
+      const { pointId, id } = turns[0];
+      const evidenceIds = [id];
+      return {
+        claims: [{ pointId, title: "概念解释", description: "记录了对概念的解释。", evidenceIds }],
+        suggestions: [{ pointId, action: "回顾示例并尝试改写。", evidenceIds }],
+      };
+    },
+  }), timing, false);
+  const owner = instance.client();
+  const peer = instance.client();
+  const { courseVersionId } = await publish(owner);
+  assert.equal((await peer("/auth/register", "POST", credentials("peer"))).status, 200);
+  const source = await create(owner, courseVersionId);
+  const path = assessmentPath(source.id);
+  const start = (retest, clientRequestId = "repeat", client = owner, version = courseVersionId) =>
+    client("/assessments", "POST", { courseVersionId: version, clientRequestId, retest });
+  const link = { assessmentId: source.id, reportId: "pending", pointId: "intro" };
+  assert.equal((await start(link)).status, 409);
+  await submit(owner, path, await settled(owner, path), "hint", "hint");
+  await submit(owner, path, await settled(owner, path), "original");
+  const next = await settled(owner, path);
+  assert.equal(next.currentPointId, "practice");
+  await owner(path + "/finish", "POST", { clientRequestId: "end", expectedRevision: next.revision });
+  const original = await settled(owner, path);
+  const saved = (await owner(path + "/report")).body;
+  link.reportId = saved.report.id;
+  assert.equal((await start(link, "peer", peer)).status, 404);
+  assert.equal((await start(link, "wrong", owner, "other-version")).status, 409);
+  assert.equal((await start({ ...link, reportId: "other" })).status, 409);
+  for (const pointId of ["practice", "missing", ["intro"], null])
+    assert.equal((await start({ ...link, pointId })).status, 400);
+  assert.equal((await start(link, "session")).status, 409);
+  assert.equal((await owner("/assessments")).body.assessments.length, 1);
+
+  const child = (await start(link)).body.assessment;
+  assert.equal((await start(link)).body.assessment.id, child.id);
+  const history = (await owner("/assessments")).body.assessments;
+  assert.equal(history.length, 2);
+  assert.equal(history.find(item => item.id === child.id).retestTitle, "基础");
+  assert.equal((await owner("/assessments/active?courseVersionId=" + courseVersionId)).body.assessmentId, null);
+  const childPath = assessmentPath(child.id);
+  const first = await settled(owner, childPath);
+  assert.deepEqual(first.mastery.map(p => p.pointId), ["intro"]);
+  assert.equal(first.hintLevel, 0);
+  await owner(childPath + "/answers", "POST", {
+    clientRequestId: "new", expectedRevision: first.revision, action: "answer", content: "复测原话",
+  });
+  const done = await settled(owner, childPath);
+  assert.equal(done.status, "completed");
+  assert.ok(done.turns.every(turn => turn.pointId === "intro"));
+  const result = (await owner(childPath + "/report")).body;
+  assert.equal(result.statistics.total, 1);
+  assert.deepEqual(result.retest, link);
+  assert.equal(result.previous.hintCount, 1);
+  assert.equal(result.previous.turns[0].content, "本次回答");
+  assert.notEqual(result.previous.turns[0].id, result.statistics.pointResults[0].evidenceTurnIds[0]);
+  assert.deepEqual((await owner(path)).body.assessment, original);
+  assert.deepEqual((await owner(path + "/report")).body, saved);
+  assert.equal((await peer(childPath + "/report")).status, 404);
+  await owner(path, "DELETE");
+  assert.equal((await start(link, "deleted")).status, 404);
+  assert.equal((await owner(childPath + "/report")).body.previous, null);
+  assert.deepEqual(instance.store.db.prepare("PRAGMA foreign_key_check").all(), []);
+});
+
 test("only the owner can delete a completed assessment and its report becomes inaccessible", async (t) => {
   const open = database(t);
   const instance = await open();
@@ -188,7 +260,7 @@ test("only the owner can delete a completed assessment and its report becomes in
   const legacyActive = (await again(assessmentPath(otherOwn.id))).body.assessment;
   assert.equal(legacyActive.id, otherOwn.id);
   assert.equal(legacyActive.mastery, undefined);
-  assert.equal(reopened.store.db.prepare("PRAGMA user_version").get().user_version, 4);
+  assert.equal(reopened.store.db.prepare("PRAGMA user_version").get().user_version, 5);
   assert.ok(reopened.store.db.prepare('SELECT deleted_at FROM assessments WHERE id=?').get(initial.id).deleted_at);
 });
 
@@ -224,7 +296,7 @@ test("existing databases migrate safely and deleted queued assessments never res
   restoreLegacySchema(old, 0);
   old.close();
   const migrated = await open(makeAssessmentAI(), { ...timing, enabled: false });
-  assert.equal(migrated.store.db.prepare("PRAGMA user_version").get().user_version, 4);
+  assert.equal(migrated.store.db.prepare("PRAGMA user_version").get().user_version, 5);
   const owner = migrated.client();
   await owner('/auth/login', 'POST', credentials('learner'));
   assert.equal((await owner(assessmentPath(initial.id))).status, 200);

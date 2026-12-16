@@ -49,7 +49,7 @@ export default function HistoryPage() {
                 <Box ui="history-entry" nativeID={`history-${a.id}`} key={a.id}>
                 <Box ui="history-row">
                   <Box ui="history-copy">
-                    <T ui="card-title">{a.topicTitle}</T>
+                    <T ui="card-title">{a.topicTitle}{a.retestTitle && ` · 单点复测 · ${a.retestTitle}`}</T>
                     <T ui="small muted">{dateText(a.createdAt)}</T>
                   </Box>
                   <Pill>{statuses[a.status]}</Pill>
@@ -77,7 +77,7 @@ export default function HistoryPage() {
                 {selected === a.id && (
                   <Box ui="delete-confirm history-delete-confirm" accessibilityRole="alert">
                     <T ui="heading">删除这次测评记录？</T>
-                    <T>{a.topicTitle} · {dateText(a.createdAt)}</T>
+                    <T>{a.topicTitle}{a.retestTitle && ` · 单点复测 · ${a.retestTitle}`} · {dateText(a.createdAt)}</T>
                     <T>删除后将无法继续这次测评或查看其对话和报告，课程主题不受影响。</T>
                     <ErrorBox message={error} />
                     <Box ui="actions">

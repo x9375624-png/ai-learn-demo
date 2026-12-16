@@ -7,6 +7,7 @@ export default function StartAssessment({
   label = "开始测评",
   variant = "quiet",
   reuseActive = false,
+  retest,
   userId,
 }) {
   const [busy, setBusy] = useState(false),
@@ -26,7 +27,7 @@ export default function StartAssessment({
     setError("");
     let saved;
     try { saved = storageKey && sessionStorage.getItem(storageKey); } catch { /* Storage is optional. */ }
-    command.current ||= { courseVersionId: versionId, clientRequestId: saved || requestId(), reuseActive };
+    command.current ||= { courseVersionId: versionId, clientRequestId: saved || requestId(), reuseActive, retest };
     try { if (storageKey) sessionStorage.setItem(storageKey, command.current.clientRequestId); } catch { /* Storage is optional. */ }
     try {
       const { assessment } = await api("/assessments", {

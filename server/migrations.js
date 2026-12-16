@@ -187,6 +187,15 @@ const migrations = [
         END;`);
     }
   },
+  (db) => db.exec(`
+    CREATE TABLE assessment_retests (
+      assessment_id TEXT PRIMARY KEY REFERENCES assessments(id),
+      source_id TEXT NOT NULL REFERENCES assessment_reports(assessment_id),
+      report_id TEXT NOT NULL,
+      point_id TEXT NOT NULL,
+      CHECK (assessment_id <> source_id)
+    );
+  `),
 ];
 
 export function migrateStore({ db, transaction }) {

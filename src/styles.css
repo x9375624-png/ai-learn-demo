@@ -1183,6 +1183,14 @@ body {
   overflow-wrap: anywhere;
   color: var(--muted);
 }
+#root [data-ui~="retest-grid"] {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-md);
+}
+@media (max-width: 680px) {
+  #root [data-ui~="retest-grid"] { grid-template-columns: minmax(0, 1fr); }
+}
 #root [data-ui~="history-list"] {
   background: var(--surface);
   border-top: 1px solid var(--line);

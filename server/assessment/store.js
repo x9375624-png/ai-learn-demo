@@ -33,8 +33,13 @@ export function openAssessmentStore({ db, transaction }) {
   const addStartAlias = db.prepare("INSERT INTO assessment_start_aliases VALUES (?, ?, ?)");
   const history =
     db.prepare(`SELECT id, topic_title AS topicTitle, version_id AS courseVersionId,
+    CASE WHEN EXISTS (SELECT 1 FROM assessment_retests WHERE assessment_id = assessments.id)
+      THEN json_extract(snapshot_json, '$.points[0].title') END AS retestTitle,
     status, created_at AS createdAt FROM assessments WHERE owner_id = ? AND deleted_at IS NULL ORDER BY created_at DESC, rowid DESC`);
+  const retestFor = db.prepare(`SELECT source_id AS assessmentId, report_id AS reportId, point_id AS pointId
+    FROM assessment_retests WHERE assessment_id = ?`);
   const activeForVersion = db.prepare(`SELECT id FROM assessments WHERE owner_id = ? AND version_id = ?
+    AND NOT EXISTS (SELECT 1 FROM assessment_retests WHERE assessment_id = assessments.id)
     AND deleted_at IS NULL AND status = 'active' ORDER BY created_at DESC, rowid DESC LIMIT 1`);
   const versionHistory = db.prepare(
     "SELECT 1 FROM assessments WHERE owner_id = ? AND version_id = ? AND deleted_at IS NULL LIMIT 1",
@@ -71,7 +76,7 @@ export function openAssessmentStore({ db, transaction }) {
     );
   }
 
-  function create(ownerId, clientRequestId, topicId, course, useMastery) {
+  function create(ownerId, clientRequestId, topicId, course, useMastery, retest) {
     const id = randomUUID();
     const title = topicTitle.get(topicId).title;
     db.prepare(
@@ -89,6 +94,10 @@ export function openAssessmentStore({ db, transaction }) {
       course.points[0].id,
       new Date().toISOString(),
     );
+    if (retest) {
+      db.prepare("INSERT INTO assessment_retests (assessment_id, source_id, report_id, point_id) VALUES (?, ?, ?, ?)")
+        .run(id, retest.assessmentId, retest.reportId, retest.pointId);
+    }
     if (useMastery) advanced.init(id, course);
     enqueue(id, "question");
     return id;
@@ -217,6 +226,7 @@ export function openAssessmentStore({ db, transaction }) {
     history,
     versionHistory,
     activeForVersion,
+    retestFor,
     readCommand,
     existingCommand,
     addCommand,

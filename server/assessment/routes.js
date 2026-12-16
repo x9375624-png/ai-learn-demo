@@ -41,6 +41,48 @@ export function addAssessmentRoutes(router, courseStore, store, worker, { legacy
     res.json({ deleted: true });
   });
 
+  function readSource(link, userId, versionId) {
+    const source = store.owned.get(link.assessmentId, userId);
+    if (!source) throw missing();
+    const saved = store.reportWithJob.get(source.id, userId);
+    const report = saved.report_json && JSON.parse(saved.report_json);
+    if (source.status !== "completed" || source.version_id !== versionId ||
+        report?.assessmentId !== source.id || report.courseVersionId !== versionId ||
+        report.id !== link.reportId || report.statistics?.id !== link.reportId)
+      throw conflict("原报告尚未完成或与课程版本不匹配。");
+    const point = report.statistics.pointResults.find(item => item.pointId === link.pointId);
+    if (!point || point.status === "not_tested" || !point.evidenceTurnIds.length)
+      throw new HttpError(400, "请选择原报告中有作答证据的知识点。");
+    return point;
+  }
+
+  function comparison(id, userId, statistics) {
+    const retest = store.retestFor.get(id);
+    if (!retest) return {};
+    const row = store.owned.get(id, userId);
+    const current = store.state(id, userId);
+    const result = { retest, hintCount: hintCount(current, retest.pointId), previous: null };
+    if (statistics.total !== 1 || statistics.pointResults[0].pointId !== retest.pointId) return result;
+    let point;
+    try {
+      point = readSource(retest, userId, row.version_id);
+    } catch (error) {
+      // The source can be deleted independently of the retest.
+      if (error instanceof HttpError) return result;
+      throw error;
+    }
+    const source = store.state(retest.assessmentId, userId);
+    const turns = source.turns.filter(turn => turn.role === "learner" &&
+      turn.pointId === retest.pointId && point.evidenceTurnIds.includes(turn.id));
+    result.previous = { turns, status: point.status, hintCount: hintCount(source, retest.pointId) };
+    return result;
+  }
+
+  function hintCount(session, pointId) {
+    return session.turns.filter(t => t.pointId === pointId && t.kind === "hint").length +
+      session.evaluationEvents.filter(e => e.pointId === pointId && ["hint", "counter"].includes(e.nextAction)).length;
+  }
+
   router.post("/assessments", (req, res) => {
     const clientRequestId = field(req.body?.clientRequestId, "请求 ID", {
       max: 128,
@@ -48,12 +90,23 @@ export function addAssessmentRoutes(router, courseStore, store, worker, { legacy
     const courseVersionId = field(req.body?.courseVersionId, "课程版本 ID", {
       max: 128,
     });
+    const input = req.body?.retest;
+    const retest = input === undefined ? null : {
+      assessmentId: field(input?.assessmentId, "来源测评 ID", { max: 128 }),
+      reportId: field(input?.reportId, "来源报告 ID", { max: 128 }),
+      pointId: field(input?.pointId, "复测知识点 ID", { max: 60 }),
+    };
     const userId = req.user.id;
     const assessment = transaction(() => {
+      if (retest) readSource(retest, userId, courseVersionId);
       const duplicate = store.existing.get(userId, clientRequestId);
       if (duplicate) {
         const previous = store.state(duplicate.id, userId);
         if (!previous) throw conflict('该测评记录已删除，请重新开始测评。');
+        const link = store.retestFor.get(previous.id);
+        if (previous.courseVersionId !== courseVersionId || link?.assessmentId !== retest?.assessmentId ||
+            link?.reportId !== retest?.reportId || link?.pointId !== retest?.pointId)
+          throw conflict("请求 ID 已用于其他测评。");
         return previous;
       }
       const { topicId, course } = courseStore.getVersion(
@@ -61,6 +114,12 @@ export function addAssessmentRoutes(router, courseStore, store, worker, { legacy
         courseVersionId,
         { allowDeletedHistory: false },
       );
+      if (retest) {
+        const point = course.points.find(item => item.id === retest.pointId);
+        if (!point || course.id !== courseVersionId) throw conflict("课程版本与复测知识点不匹配。");
+        const snapshot = { ...course, points: [point] };
+        return store.state(store.create(userId, clientRequestId, topicId, snapshot, true, retest), userId);
+      }
       const active = req.body?.reuseActive === true && store.activeForVersion.get(userId, courseVersionId);
       if (active) {
         store.addStartAlias.run(userId, clientRequestId, active.id);
@@ -194,6 +253,7 @@ export function addAssessmentRoutes(router, courseStore, store, worker, { legacy
     const status = report ? "ready" : statistics ? (row.status === "failed" ? "narrativeFailed" : "statisticsReady") : "generating";
     res.json({
       report,
+      ...(statistics ? comparison(req.params.id, req.user.id, statistics) : {}),
       ...(mastery ? { statistics, status } : {}),
       job: row.id
         ? {

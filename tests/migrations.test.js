@@ -19,7 +19,7 @@ test("a new database has the entire versioned schema and reopens at the same ver
   for (let attempt = 0; attempt < 2; attempt++) {
     const { db } = openStore(path);
     try {
-      assert.equal(db.prepare("PRAGMA user_version").get().user_version, 4);
+      assert.equal(db.prepare("PRAGMA user_version").get().user_version, 5);
       assert.equal(db.prepare("SELECT count(*) AS n FROM course_versions").get().n, 0);
       assert.equal(db.prepare("SELECT count(*) AS n FROM assessment_reports").get().n, 0);
       assert.equal(db.prepare("SELECT count(*) AS n FROM assessment_mastery").get().n, 0);
@@ -74,7 +74,7 @@ test("concurrent first starts both open the migrated database", async (t) => {
     const results = workers.map(worker => once(worker, "message"));
     Atomics.store(gate, 0, 1);
     Atomics.notify(gate, 0);
-    assert.deepEqual(await Promise.all(results), [[4], [4]]);
+    assert.deepEqual(await Promise.all(results), [[5], [5]]);
   } finally {
     await Promise.all(workers.map(worker => worker.terminate()));
   }
@@ -159,7 +159,7 @@ test("ownership holds across inserts, switches, replacements and parent edits", 
 
 function versionTwo(path) {
   const { db } = openStore(path);
-  db.exec("DROP TRIGGER summarize_INSERT; DROP TRIGGER summarize_UPDATE; DROP TABLE course_summaries; DROP INDEX active_topics_order");
+  db.exec("DROP TABLE assessment_retests; DROP TRIGGER summarize_INSERT; DROP TRIGGER summarize_UPDATE; DROP TABLE course_summaries; DROP INDEX active_topics_order");
   for (const { name } of db.prepare("SELECT name FROM sqlite_schema WHERE type='trigger' AND name LIKE '%_mismatch'").all())
     db.exec("DROP TRIGGER " + name);
   db.exec("DROP INDEX assessments_current_job; PRAGMA user_version=2");
@@ -177,7 +177,7 @@ test("v2 upgrade preserves report references and deleted assessments", (t) => {
   `);
   old.close();
   using db = openStore(path).db;
-  assert.equal(db.prepare("PRAGMA user_version").get().user_version, 4);
+  assert.equal(db.prepare("PRAGMA user_version").get().user_version, 5);
   assert.equal(db.prepare("SELECT content FROM assessment_reports r JOIN assessment_turns t ON t.assessment_id=r.assessment_id AND t.id=json_extract(report_json,'$.evidenceTurnIds[0]')").get().content, "binding");
   assert.equal(db.prepare("SELECT deleted_at FROM assessments WHERE id='y'").get().deleted_at, "today");
   assert.throws(() => db.exec(wrongJob), /assessment_job_mismatch/);
@@ -198,10 +198,25 @@ test("dirty v2 aborts with all three counts and leaves rows untouched", (t) => {
   assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name LIKE '%_mismatch'").get().n, 0);
 });
 
+test("v5 adds empty retest links without changing existing v4 reports", t => {
+  const path = temporaryDatabase(t);
+  const old = openStore(path).db;
+  try {
+    old.exec("DROP TABLE assessment_retests; PRAGMA user_version=4");
+    seed(old);
+    old.exec("INSERT INTO assessment_reports VALUES ('x', '{}')");
+  } finally { old.close(); }
+  using db = openStore(path).db;
+  assert.equal(db.prepare("PRAGMA user_version").get().user_version, 5);
+  assert.equal(db.prepare("SELECT report_json FROM assessment_reports WHERE assessment_id='x'").get().report_json, "{}");
+  assert.deepEqual(db.prepare("SELECT * FROM assessment_retests").all(), []);
+  assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+});
+
 test("v4 backfills v3 snapshots and records later publication atomically", t => {
   const path = temporaryDatabase(t);
   const old = openStore(path).db;
-  old.exec("DROP TRIGGER summarize_INSERT; DROP TRIGGER summarize_UPDATE; DROP TABLE course_summaries; DROP INDEX active_topics_order; PRAGMA user_version=3");
+  old.exec("DROP TABLE assessment_retests; DROP TRIGGER summarize_INSERT; DROP TRIGGER summarize_UPDATE; DROP TABLE course_summaries; DROP INDEX active_topics_order; PRAGMA user_version=3");
   seed(old);
   const snapshot = JSON.stringify({ overview: "合成", points: [{}, {}], estimatedMinutes: 24 });
   old.prepare("UPDATE course_versions SET course_json=? WHERE id='v'").run(snapshot);
