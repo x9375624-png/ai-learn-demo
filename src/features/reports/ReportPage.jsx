@@ -91,8 +91,8 @@ export default function ReportPage({ id }) {
       <ErrorBox message={error} />
       {resource.data && <ErrorBox message={session.error} retry={session.reload} />}
       <Resource resource={resource}>
-        {({ report, job, statistics, status, retest, previous, hintCount }) =>
-          statistics ? <MasteryReport retest={retest} previous={previous} hintCount={hintCount} assessment={assessment} statistics={statistics} narrative={report?.narrative} status={status} job={job} busy={busy} retry={() => retry(true)} /> : !report ? (
+        {({ report, job, statistics, status, retest, comparisons, previous, hintCount }) =>
+          statistics ? <MasteryReport retest={retest} comparisons={comparisons} previous={previous} hintCount={hintCount} assessment={assessment} statistics={statistics} narrative={report?.narrative} status={status} job={job} busy={busy} retry={() => retry(true)} /> : !report ? (
             <Box ui="empty">
               <T ui="heading">
                 {job?.status === "failed" ? "报告生成暂停" : "正在整理回答证据"}

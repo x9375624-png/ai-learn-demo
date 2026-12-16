@@ -210,7 +210,28 @@ test("single-point retests bind a private, completed report to a new isolated at
   assert.deepEqual((await owner(path)).body.assessment, original);
   assert.deepEqual((await owner(path + "/report")).body, saved);
   assert.equal((await peer(childPath + "/report")).status, 404);
+  const queue = { assessmentId: source.id, reportId: link.reportId, filters: ["hints"], pointIds: ["intro"] };
+  assert.equal((await start(queue, "queue", peer)).status, 404);
+  assert.equal((await start(queue, "queue", owner, "other-version")).status, 409);
+  assert.equal((await start(queue)).status, 409);
+  for (const change of [
+    { filters: [] }, { filters: ["incorrect"] }, { filters: ["bad"] }, { pointIds: [] },
+    { pointIds: ["intro", "practice"] }, { pointIds: ["missing"] }, { pointId: "intro" },
+  ]) assert.equal((await start({ ...queue, ...change }, "queue")).status, 400);
+  const queued = (await start({ ...queue, pointIds: ["intro", "intro"] }, "queue")).body.assessment;
+  assert.deepEqual(queued.mastery.map(p => p.pointId), ["intro"]);
+  assert.equal((await start(queue, "queue")).body.assessment.id, queued.id);
+  assert.equal((await start({ ...queue, filters: ["missing", "hints"] }, "queue")).status, 409);
+  const queuePath = assessmentPath(queued.id);
+  await submit(owner, queuePath, await settled(owner, queuePath), "again");
+  assert.equal((await settled(owner, queuePath)).status, "completed");
+  const comparison = (await owner(queuePath + "/report")).body.comparisons[0];
+  assert.deepEqual(comparison.previous, result.previous);
+  assert.equal(comparison.hintCount, 0);
+  assert.deepEqual((await owner(path + "/report")).body, saved);
   await owner(path, "DELETE");
+  assert.equal((await start(queue, "deleted-queue")).status, 404);
+  assert.equal((await owner(queuePath + "/report")).body.comparisons[0].previous, null);
   assert.equal((await start(link, "deleted")).status, 404);
   assert.equal((await owner(childPath + "/report")).body.previous, null);
   assert.deepEqual(instance.store.db.prepare("PRAGMA foreign_key_check").all(), []);

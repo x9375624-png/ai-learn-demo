@@ -35,9 +35,19 @@ export function openAssessmentStore({ db, transaction }) {
     db.prepare(`SELECT id, topic_title AS topicTitle, version_id AS courseVersionId,
     CASE WHEN EXISTS (SELECT 1 FROM assessment_retests WHERE assessment_id = assessments.id)
       THEN json_extract(snapshot_json, '$.points[0].title') END AS retestTitle,
+    CASE WHEN json_type(snapshot_json, '$.retestFilters') THEN json_array_length(snapshot_json, '$.points') END AS queueSize,
     status, created_at AS createdAt FROM assessments WHERE owner_id = ? AND deleted_at IS NULL ORDER BY created_at DESC, rowid DESC`);
-  const retestFor = db.prepare(`SELECT source_id AS assessmentId, report_id AS reportId, point_id AS pointId
-    FROM assessment_retests WHERE assessment_id = ?`);
+  const sourceLink = db.prepare(`SELECT source_id AS assessmentId, report_id AS reportId, point_id AS pointId,
+    snapshot_json FROM assessment_retests JOIN assessments ON assessments.id = assessment_id WHERE assessment_id = ?`);
+  function retestFor(id) {
+    const saved = sourceLink.get(id);
+    if (!saved) return;
+    const { snapshot_json, ...link } = saved;
+    // v5 stores the first point. The immutable snapshot preserves the full ordered selection.
+    const { points, retestFilters } = JSON.parse(snapshot_json);
+    if (retestFilters) return { ...link, filters: retestFilters, pointIds: points.map(p => p.id) };
+    return link;
+  }
   const activeForVersion = db.prepare(`SELECT id FROM assessments WHERE owner_id = ? AND version_id = ?
     AND NOT EXISTS (SELECT 1 FROM assessment_retests WHERE assessment_id = assessments.id)
     AND deleted_at IS NULL AND status = 'active' ORDER BY created_at DESC, rowid DESC LIMIT 1`);

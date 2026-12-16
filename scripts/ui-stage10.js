@@ -274,6 +274,39 @@ try {
   assert.ok((await grid.innerText()).includes("解释变量的绑定和调用时的求值过程。"));
   await page.goto(origin + "/#/reports/" + originalId);
   await heading("辨别变量绑定").waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const both = button("开始队列复测（2 点）");
+  await both.waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await button("使用过提示").click();
+  await button("答错或不知道").click();
+  await button("开始队列复测（1 点）").waitFor();
+  await text("1. 基础").waitFor();
+  await button("出现误区").click();
+  await button("遗漏要点").click();
+  await text("请至少选择一个条件").waitFor();
+  await button("使用过提示").click();
+  await both.click();
+  await text("你能用自己的话解释「基础」中的概念吗？").waitFor();
+  await input.fill("队列复测第一点。");
+  await button("提交回答").click();
+  await text("你能用自己的话解释「练习」中的概念吗？").waitFor();
+  await button("我不知道").click();
+  await text("先分析变量是在何时读取的。你能指出读变量的是哪条语句吗？").waitFor();
+  await button("我不知道").click();
+  await heading("两次作答对比").waitFor();
+  await text("已测 2/2 个知识点").waitFor();
+  assert.equal(await grid.count(), 2);
+  const [intro, practice] = await grid.allInnerTexts();
+  assert.match(intro, /队列复测第一点/);
+  assert.match(intro, /它读取更新后的变量绑定/);
+  assert.match(practice, /解释变量的绑定和调用时的求值过程/);
+  assert.doesNotMatch(practice, /队列复测第一点/);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  assert.deepEqual((await request("/assessments/" + originalId + "/report")).report, report);
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await page.goto(origin + "/#/reports/" + originalId);
+  await heading("辨别变量绑定").waitFor();
   const removed = await page.request.delete(origin + "/api/assessments/" + originalId);
   assert.equal(removed.status(), 200);
   await text("找不到对应测评。").first().waitFor();
@@ -291,7 +324,7 @@ try {
     await page.waitForResponse(matches, { timeout: 5000 });
   }
   assert.deepEqual(browserErrors, []);
-  console.log("Stage 10 Edge acceptance passed with deterministic model responses and real HTTP/SSE, including narrative retry and single-point retest comparisons.");
+  console.log("Stage 10 Edge acceptance passed with deterministic model responses and real HTTP/SSE, including narrative retry and single-point and queue retest comparisons.");
 } finally {
   releaseCounter();
   releaseRepair();

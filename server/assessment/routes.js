@@ -1,3 +1,4 @@
+import { filters, hintCount, retestQueue } from "../../shared/retest.js";
 import { randomUUID } from "node:crypto";
 import { field, HttpError } from "../http.js";
 import { syncKey } from "./store.js";
@@ -50,37 +51,55 @@ export function addAssessmentRoutes(router, courseStore, store, worker, { legacy
         report?.assessmentId !== source.id || report.courseVersionId !== versionId ||
         report.id !== link.reportId || report.statistics?.id !== link.reportId)
       throw conflict("原报告尚未完成或与课程版本不匹配。");
-    const point = report.statistics.pointResults.find(item => item.pointId === link.pointId);
-    if (!point || point.status === "not_tested" || !point.evidenceTurnIds.length)
-      throw new HttpError(400, "请选择原报告中有作答证据的知识点。");
-    return point;
+    const session = store.state(source.id, userId);
+    if (link.filters) {
+      const ids = retestQueue(report.statistics, session, link.filters).map(item => item.pointId);
+      if (!same(ids, link.pointIds)) throw new HttpError(400, "复测队列与原报告筛选结果不一致。");
+    }
+    return (link.pointIds ?? [link.pointId]).map(id => {
+      const point = report.statistics.pointResults.find(item => item.pointId === id);
+      const turns = session.turns.filter(turn => turn.role === "learner" &&
+        turn.pointId === id && point?.evidenceTurnIds.includes(turn.id));
+      if (!point || point.status === "not_tested" || !turns.length)
+        throw new HttpError(400, "请选择原报告中有作答证据的知识点。");
+      return { turns, status: point.status, hintCount: hintCount(session, id) };
+    });
+  }
+
+  function same(a, b) {
+    return JSON.stringify(a) === JSON.stringify(b);
   }
 
   function comparison(id, userId, statistics) {
-    const retest = store.retestFor.get(id);
+    const retest = store.retestFor(id);
     if (!retest) return {};
-    const row = store.owned.get(id, userId);
     const current = store.state(id, userId);
-    const result = { retest, hintCount: hintCount(current, retest.pointId), previous: null };
-    if (statistics.total !== 1 || statistics.pointResults[0].pointId !== retest.pointId) return result;
-    let point;
-    try {
-      point = readSource(retest, userId, row.version_id);
-    } catch (error) {
-      // The source can be deleted independently of the retest.
-      if (error instanceof HttpError) return result;
-      throw error;
+    const ids = retest.pointIds ?? [retest.pointId];
+    let previous = [];
+    if (ids[0] === retest.pointId && same(ids, statistics.pointResults.map(p => p.pointId))) {
+      try {
+        previous = readSource(retest, userId, current.courseVersionId);
+      } catch (error) {
+        // A deleted source must not prevent reading the new report.
+        if (!(error instanceof HttpError)) throw error;
+      }
     }
-    const source = store.state(retest.assessmentId, userId);
-    const turns = source.turns.filter(turn => turn.role === "learner" &&
-      turn.pointId === retest.pointId && point.evidenceTurnIds.includes(turn.id));
-    result.previous = { turns, status: point.status, hintCount: hintCount(source, retest.pointId) };
-    return result;
+    const comparisons = ids.map((pointId, index) => ({
+      pointId, previous: previous[index] ?? null, hintCount: hintCount(current, pointId),
+    }));
+    if (retest.filters) return { retest, comparisons };
+    return { retest, previous: comparisons[0].previous, hintCount: comparisons[0].hintCount };
   }
 
-  function hintCount(session, pointId) {
-    return session.turns.filter(t => t.pointId === pointId && t.kind === "hint").length +
-      session.evaluationEvents.filter(e => e.pointId === pointId && ["hint", "counter"].includes(e.nextAction)).length;
+  function selection(input) {
+    if (input?.filters === undefined && input?.pointIds === undefined)
+      return { pointId: field(input?.pointId, "复测知识点 ID", { max: 60 }) };
+    const keys = Object.keys(filters);
+    if (input.pointId !== undefined || !Array.isArray(input.filters) || !input.filters.length ||
+        !input.filters.every(key => keys.includes(key)) || !Array.isArray(input.pointIds) || !input.pointIds.length)
+      throw new HttpError(400, "请选择有效的复测条件和知识点。");
+    const pointIds = [...new Set(input.pointIds.map(id => field(id, "复测知识点 ID", { max: 60 })))];
+    return { pointId: pointIds[0], filters: keys.filter(key => input.filters.includes(key)), pointIds };
   }
 
   router.post("/assessments", (req, res) => {
@@ -94,7 +113,7 @@ export function addAssessmentRoutes(router, courseStore, store, worker, { legacy
     const retest = input === undefined ? null : {
       assessmentId: field(input?.assessmentId, "来源测评 ID", { max: 128 }),
       reportId: field(input?.reportId, "来源报告 ID", { max: 128 }),
-      pointId: field(input?.pointId, "复测知识点 ID", { max: 60 }),
+      ...selection(input),
     };
     const userId = req.user.id;
     const assessment = transaction(() => {
@@ -103,9 +122,10 @@ export function addAssessmentRoutes(router, courseStore, store, worker, { legacy
       if (duplicate) {
         const previous = store.state(duplicate.id, userId);
         if (!previous) throw conflict('该测评记录已删除，请重新开始测评。');
-        const link = store.retestFor.get(previous.id);
+        const link = store.retestFor(previous.id);
         if (previous.courseVersionId !== courseVersionId || link?.assessmentId !== retest?.assessmentId ||
-            link?.reportId !== retest?.reportId || link?.pointId !== retest?.pointId)
+            link?.reportId !== retest?.reportId || link?.pointId !== retest?.pointId ||
+            !same(link?.pointIds, retest?.pointIds) || !same(link?.filters, retest?.filters))
           throw conflict("请求 ID 已用于其他测评。");
         return previous;
       }
@@ -115,9 +135,9 @@ export function addAssessmentRoutes(router, courseStore, store, worker, { legacy
         { allowDeletedHistory: false },
       );
       if (retest) {
-        const point = course.points.find(item => item.id === retest.pointId);
-        if (!point || course.id !== courseVersionId) throw conflict("课程版本与复测知识点不匹配。");
-        const snapshot = { ...course, points: [point] };
+        const points = (retest.pointIds ?? [retest.pointId]).map(id => course.points.find(item => item.id === id));
+        if (points.some(point => !point) || course.id !== courseVersionId) throw conflict("课程版本与复测知识点不匹配。");
+        const snapshot = { ...course, points, retestFilters: retest.filters };
         return store.state(store.create(userId, clientRequestId, topicId, snapshot, true, retest), userId);
       }
       const active = req.body?.reuseActive === true && store.activeForVersion.get(userId, courseVersionId);

@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { filters, retestQueue } from "../../../shared/retest";
 import { levels, masteryLabels } from "../../../shared/mastery";
 import StartAssessment from "../assessment/StartAssessment";
 import { navigate } from "../../navigation";
@@ -26,28 +28,59 @@ function Attempt({ label, session, status, hintCount }) {
   </Box>;
 }
 
-export function MasteryReport({ retest, previous, hintCount, assessment, statistics, narrative, status, job, retry, busy }) {
+function Queue({ assessment, statistics }) {
+  const [selected, setSelected] = useState(Object.keys(filters));
+  const queue = retestQueue(statistics, assessment, selected);
+  const pointIds = queue.map(item => item.pointId);
+  const toggle = key => setSelected(keys => keys.includes(key) ? keys.filter(k => k !== key) : [...keys, key]);
+  return <Box ui="report-point">
+    <Heading level={2}>复测队列</Heading>
+    <T ui="muted">符合任一条件就加入，按原报告顺序复测。已纠正的错因也计入，未测点除外。</T>
+    <T ui="small muted">提示依赖按本次是否请求提示、收到导师提示或反例引导筛选。</T>
+    <Box ui="row">
+      {Object.entries(filters).map(([key, label]) => <Button key={key}
+        variant={selected.includes(key) ? "primary" : "quiet"} aria-pressed={selected.includes(key)}
+        onPress={() => toggle(key)}>{label}</Button>)}
+    </Box>
+    {queue.map(({ pointId, title, reasons, hints }, index) => <Box key={pointId}>
+      <T>{index + 1}. {title}</T>
+      <T ui="small muted">{reasons.map(key => filters[key]).join("、")} · 提示 {hints} 次</T>
+    </Box>)}
+    {queue.length ? <StartAssessment key={JSON.stringify(selected)} versionId={assessment.courseVersionId}
+      label={"开始队列复测（" + queue.length + " 点）"}
+      retest={{ assessmentId: assessment.id, reportId: statistics.id, filters: selected, pointIds }} />
+      : <T ui="muted">{selected.length ? "没有符合条件的已测知识点" : "请至少选择一个条件"}</T>}
+  </Box>;
+}
+
+export function MasteryReport({ retest, comparisons, previous, hintCount, assessment, statistics, narrative, status, job, retry, busy }) {
   const review = (pointId) => navigate(`/learn/${assessment.topicId}?version=${assessment.courseVersionId}&point=${pointId}`);
   const title = (pointId) => statistics.pointResults.find((point) => point.pointId === pointId)?.title;
   return (
     <>
       <Box ui="report-summary">
-        <Heading level={2}>{retest ? "单点复测 · " + title(retest.pointId) : "综合掌握度"}</Heading>
+        <Heading level={2}>{comparisons ? "队列复测" : retest ? "单点复测 · " + title(retest.pointId) : "综合掌握度"}</Heading>
         <T ui="stat-number">{statistics.score === null ? "暂无有效测评" : `${statistics.score} 分`}</T>
         <T ui="lead">已测 {statistics.tested}/{statistics.total} 个知识点</T>
         <T ui="small muted">{assessment?.createdAt && dateText(assessment.createdAt)}{assessment?.endReason === "early" ? " · 提前结束" : ""}</T>
         <T ui="notice">画像仅描述本次作答表现。未测项不计分，长期保持尚未验证。</T>
       </Box>
+      {assessment?.canStartNew && status === "ready" && statistics.tested > 0 &&
+        <Queue key={statistics.id} assessment={assessment} statistics={statistics} />}
       {retest && assessment && <Box ui="report-point">
         <Heading level={2}>两次作答对比</Heading>
         <T ui="small muted">提示次数包括主动请求、导师提示和反例引导。</T>
-        <Box ui="retest-grid">
-          <Attempt label="上次作答" session={previous && { ...previous, id: retest.assessmentId }}
-            status={previous?.status} hintCount={previous?.hintCount} />
-          <Attempt label="本次复测" session={{ id: assessment.id, turns: assessment.turns.filter(
-            turn => turn.role === "learner" && turn.pointId === retest.pointId) }}
-            status={statistics.pointResults[0].status} hintCount={hintCount} />
-        </Box>
+        {(comparisons ?? [{ pointId: retest.pointId, previous, hintCount }]).map(item =>
+          <Box key={item.pointId}>
+            {comparisons && <Heading level={3}>{title(item.pointId)}</Heading>}
+            <Box ui="retest-grid">
+              <Attempt label="上次作答" session={item.previous && { ...item.previous, id: retest.assessmentId }}
+                status={item.previous?.status} hintCount={item.previous?.hintCount} />
+              <Attempt label="本次复测" session={{ id: assessment.id, turns: assessment.turns.filter(
+                turn => turn.role === "learner" && turn.pointId === item.pointId) }}
+                status={statistics.pointResults.find(p => p.pointId === item.pointId)?.status} hintCount={item.hintCount} />
+            </Box>
+          </Box>)}
       </Box>}
       <Box ui="report-results">
         <Box ui="report-point"><Heading level={2}>知识点结论</Heading></Box>
